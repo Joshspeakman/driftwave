@@ -1,4 +1,4 @@
-//! Driftwave's colour rule (the maintainer, 2026-11-20): no teal, no purple and no pink, in any theme.
+//! Driftwave's colour rule (2026-11-20): no teal, no purple and no pink, in any theme.
 //!
 //! `banned` says whether a colour is one of them (the built-in themes are tested against it). `safe` steers a
 //! generated colour (a visualizer's rainbow, a placeholder tile) out of them without a visible jump: inside a banned

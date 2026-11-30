@@ -1,4 +1,4 @@
-"""Driftwave's colour rule for pictures: no teal, no purple, no pink (the maintainer, 2026-11-20).
+"""Driftwave's colour rule for pictures: no teal, no purple, no pink (2026-11-20).
 
 `banned` mirrors rust/core/src/hues.rs. `safe_photo` moves a picture's colours out of the banned bands while
 keeping their strength: teal's lower half turns green and its upper half azure, purple folds into blue, and pink and

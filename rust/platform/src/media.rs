@@ -2,7 +2,7 @@
 //! MPRemoteCommandCenter), Windows' media overlay (SMTC) and Linux's MPRIS, through souvlaki.
 //!
 //! **Test runs keep this off** (`CLAUDE.md`): a muted test copy must never take the media keys from
-//! the music the maintainer is playing. Only create a `Media` for a real run (or `-mediaControls`).
+//! the music being played. Only create a `Media` for a real run (or `-mediaControls`).
 //!
 //! On macOS it must be created and updated on the main thread, with the app's event loop running.
 

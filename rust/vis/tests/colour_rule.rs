@@ -1,4 +1,4 @@
-//! The colour rule (the maintainer, 2026-11-20): no teal, no purple and no pink, in the visualizers too. Each one plays a busy
+//! The colour rule (2026-11-20): no teal, no purple and no pink, in the visualizers too. Each one plays a busy
 //! track for long enough to drift through its moods and palettes; what reaches the screen is judged by
 //! `driftwave_core::hues::banned`.
 

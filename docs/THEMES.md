@@ -1,11 +1,11 @@
 # Shortwave themes
 
-the maintainer's ask (2026-11-18): a customisable look, with built-in themes. Those are Retrowave, Blade Runner,
+Added 2026-11-18: a customisable look, with built-in themes. Those are Retrowave, Blade Runner,
 Liminal Space, Brutalist, Commodore 64, Winamp, Frosted Glass, Stealth (black on black) and Analog 70s
 radio, some with creative effects.
 
 The Windows app has them as of this file. The format below is plain JSON and isn't tied to Windows,
-so the Mac app could read the same files. Whether the Mac follows is the maintainer's call.
+so the Mac app could read the same files. Whether the Mac follows is still open.
 
 ## Where themes live
 
@@ -67,7 +67,7 @@ Every other theme brings its own light or dark base.
 ### Effects
 
 **No flashing, ever.** Nothing in a theme may flash, flicker, strobe or blink: no sudden or repeated
-changes in brightness. the maintainer's rule (2026-11-18) protects people with photosensitive conditions.
+changes in brightness. This rule (2026-11-18) protects people with photosensitive conditions.
 Effects may only move steadily or change slowly: rain, the rolling grid, drifting colour, the slow
 scanline band, the dial pointer, and the meters and bars.
 - A `flicker` effect, a flickering neon title and a blinking cursor were removed.
@@ -198,7 +198,7 @@ it.
 
 ## The colour rule
 
-No theme uses teal, purple or pink (the maintainer, 2026-11-20). `rust/core/src/hues.rs` says what counts (`banned`) and its
+No theme uses teal, purple or pink (the colour rule, 2026-11-20). `rust/core/src/hues.rs` says what counts (`banned`) and its
 tests hold every built-in theme to it, translucent tokens included as they show over their backgrounds. Colours the
 app makes itself keep to it too: derived palettes (`palette::ruled`), placeholder tiles (`hues::nearest_allowed`),
 and the visualizers (their rainbows through `hues::spread` and `hues::safe`, and every frame through
@@ -275,7 +275,7 @@ are used.
   mini player (`windows/scripts/screenshots.ps1 -Theme <id>`). The committed ones are in
   `docs/design/windows/themes/`.
   - The render hook can't draw acrylic, so open menus look see-through in renders, Default included.
-- **On the real screen** (the maintainer's go-ahead, 2026-11-18): Retrowave, Neon Noir and Frosted Glass were
+- **On the real screen** (2026-11-18): Retrowave, Neon Noir and Frosted Glass were
   captured. The rain falls, the synthwave scene draws, and Frosted Glass is see-through acrylic
   (`docs/design/windows/screen-frosted-glass.png`).
   - The captures caught a bug: the title glows (then a composition shadow masked by the text) showed

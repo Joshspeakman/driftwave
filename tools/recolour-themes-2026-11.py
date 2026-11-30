@@ -1,4 +1,4 @@
-"""The colour rule's pass over the built-in themes (the maintainer, 2026-11-20: no teal, no purple, no pink in any theme).
+"""The colour rule's pass over the built-in themes (2026-11-20: no teal, no purple, no pink in any theme).
 
 Edits themes/*.json in place (they are the source now; make-homage-themes.py is historical). Run once; running it
 again changes nothing. rust/core/src/hues.rs tests every built-in theme against the rule.

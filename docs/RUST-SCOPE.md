@@ -1,6 +1,6 @@
 # Rebuilding Shortwave in Rust: scope
 
-the maintainer asked for this on 2026-11-18. His goals:
+Started on 2026-11-18. The goals:
 1. **One codebase** for Mac and Windows, replacing the Swift and C# apps.
 2. **A smaller, faster app.**
 3. **Real audio data**, so the spectrum bars and VU meters follow the music.
@@ -66,7 +66,7 @@ right levels from the samples.
   Media Foundation on Windows, AudioToolbox on the Mac.
   - FDK's licence allows shipping, but grants no patent licence.
   - The OS decoders avoid that, at the cost of about 200 lines of platform code each.
-  - **This is the maintainer's call.**
+  - **A decision to make** (made below: the OS decoders).
 - **Opus** wasn't tested; symphonia doesn't decode it. Opus stations would need `libopus` (C, small).
 - **Real audio data comes for free.** We decode the samples, so the meters and spectrum bars can be
   real (an FFT with `rustfft`).
@@ -126,8 +126,8 @@ Not chosen:
 | 1 | **Core in Rust:** port ShortwaveCore 1:1 with its 38 tests, plus stations, library, exchange and theme files | 1.5–2 | Same tests pass; reads `mac-export.json`, `windows-export.json` and the Mac `library.json` |
 | 2 | **Audio engine plus a headless player:** HTTP, ICY, redirects, raw-socket ICY, HLS, decoders, resampling, output, volume and mute (test runs silent), output device, reconnect, recording (MP3 + ID3, AAC → M4A), title timing, levels/FFT | 3–4 | **Gate:** the existing smoke, recording and behaviour scripts pass against the Rust player, on Windows and the Mac |
 | 3 | **Slint UI:** pages, dialogs, player pane, mini player, shortcuts, Default theme, theme engine (tokens → Slint globals), accessibility | 4–6 | Screenshot and shortcut scripts pass; parity checklist from `windows/DECISIONS.md` |
-| 4 | **Integration and themes:** tray, media keys, notifications, pickers, single instance, the nine themes and their effects, real meters | 2–3 | Cover, exchange and theme checks; on-screen check by the maintainer |
-| 5 | **Packaging and switch-over:** installers, Mac signing, Nightly/Release flavours, migrating settings and library | 1 | the maintainer uses it daily; the old apps retire |
+| 4 | **Integration and themes:** tray, media keys, notifications, pickers, single instance, the nine themes and their effects, real meters | 2–3 | Cover, exchange and theme checks; an on-screen check by hand |
+| 5 | **Packaging and switch-over:** installers, Mac signing, Nightly/Release flavours, migrating settings and library | 1 | It is in daily use; the old apps retire |
 
 **Total: about 11–16 weeks.** If phase 2 fails its gate on either platform, stop and keep today's apps.
 Little would be lost beyond phases 1 and 2.
@@ -136,16 +136,16 @@ Little would be lost beyond phases 1 and 2.
 
 | Risk | Effect | Mitigation |
 |---|---|---|
-| HE-AAC decoding (licence or patents) | Dull audio on many AAC+ stations | the maintainer decides FDK vs OS decoders before phase 2 |
+| HE-AAC decoding (licence or patents) | Dull audio on many AAC+ stations | FDK vs OS decoders decided before phase 2 (OS decoders) |
 | Our own audio engine: buffering, live-stream jitter, device changes | The part the OS did for us; most of the remaining risk | Phase 2 gate on real streams; reuse the behaviour test server |
 | Slint maturity (accessibility, IME, platform look) | Rough edges in text input or screen readers | Check with Narrator and VoiceOver in phase 3 |
 | No backdrop blur in Slint | Frosted Glass becomes "translucent glass" | Accept, or write a blur shader later |
 | Two old apps to keep working meanwhile | Double maintenance for about 3 months | Freeze their features; fixes only |
-| Mac work happens on the Mac | This PC can't build or test the Mac target | The Mac session runs the phase 2 and 4 checks |
+| Mac work happens on a Mac | A Windows machine can't build or test the Mac target | The phase 2 and 4 checks run on a Mac |
 
-## Decisions (the maintainer, 2026-11-18)
+## Decisions (2026-11-18)
 
-the maintainer said "go ahead and rebuild it in rust" and chose:
+The rebuild in Rust went ahead, with these choices:
 
 1. **HE-AAC: the OS decoders.** Media Foundation on Windows, AudioToolbox on the Mac. Driftwave is
    public now, so this avoids shipping FDK-AAC without a patent licence.
@@ -158,21 +158,20 @@ the maintainer said "go ahead and rebuild it in rust" and chose:
    - Its system integration uses MPRIS through souvlaki and a StatusNotifier tray icon.
 4. **The old apps: retire them.** The Rust build replaces Driftwave through the normal updater: same
    exe name, zip and tags, `uninstall.ps1` marker, AUMIDs, data folders and file formats.
-5. **One app, all Rust, no other version (the maintainer, later on 2026-11-18).**
-   - In the maintainer's words: "This should be one cohesive app, all built in Rust… There should be no other version at
-     all. Period." He also said "go ahead and wipe the old version and begin the rebuild. I'll listen to music
-     again once it's all rebuilt."
+5. **One app, all Rust, no other version (later on 2026-11-18).**
+   - One cohesive app, all built in Rust, with no other version: the old version was removed and the rebuild
+     begun.
    - The Winamp-style **Classic** layout is like the mini player: a mode you swap into and out of in the same
      window, with the same engine playing.
    - **Done:**
-     - The installed C# Driftwave Nightly was uninstalled from the PC. the maintainer's library and settings in
+     - The installed C# Driftwave Nightly was uninstalled. The library and settings in
        `%APPDATA%\Driftwave` were kept for the switch-over.
      - The C# and Swift apps were removed from this branch: `windows/`, `Sources/`, `Tests/`,
        `Package.swift` and their build scripts.
      - Shared assets moved to `assets/`, the art generators to `tools/`, and the Windows playback tests to
        `scripts/`.
    - **Plan B is gone:** there's no C# fallback release. The public releases of the old app
-     (`Joshspeakman/driftwave`) are removed only when the maintainer confirms.
+     (`Joshspeakman/driftwave`) are removed only once that is confirmed.
 
 **Progress:**
 - **Phase 1 done (2026-11-18).** `driftwave-core` has 13 modules: station, storage, migration, exchange, icy,

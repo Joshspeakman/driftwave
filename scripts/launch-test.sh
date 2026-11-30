@@ -7,7 +7,7 @@
 #   scripts/launch-test.sh --media   and Now Playing / the media keys (-mediaControls)
 #
 # --media makes this copy the Mac's Now Playing app for a few seconds, which takes the media keys. CLAUDE.md: never
-# while the maintainer is playing music. So it refuses while anything else holds the audio output (a pmset audio-out
+# while music is playing. So it refuses while anything else holds the audio output (a pmset audio-out
 # assertion); DRIFTWAVE_MEDIA_OK=1 overrides that once he's said it's fine.
 # The app: DRIFTWAVE_APP, else the release build (built if needed).
 set -uo pipefail

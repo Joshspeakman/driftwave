@@ -1,6 +1,6 @@
 # Moving saved stations between the Mac and Windows apps
 
-the maintainer's ask (2026-11-17): import the stations saved in one Shortwave app into the other. Both apps
+Added 2026-11-17: import the stations saved in one Shortwave app into the other. Both apps
 get **Import Stations…** and **Export Stations…**. Both read and write the same file. The Mac
 implementation is the reference: `Sources/ShortwaveCore/Exchange.swift` (format, reading, merging)
 and `ExchangeTests` in `Tests/ShortwaveTests/CoreTests.swift`. Translate both 1:1, as with the rest

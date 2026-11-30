@@ -53,7 +53,7 @@ theme = {
                 {"type": "rect", "in": "titlebar-full", "x": 0, "y": 47, "w": "100%", "h": 1, "fill": "#000000"},
                 {"type": "rect", "in": "pane", "x": 0, "y": 0, "w": "100%", "h": 14, "fill": ["#80000000", "#00000000"]},
                 # Racing stripes: upright and spaced out, in one warm family (rust to gold, the console's own
-                # oranges). Never stacked bars of different colours: that reads as a flag (the maintainer, 2026-11-20).
+                # oranges). Never stacked bars of different colours: that reads as a flag (2026-11-20).
                 {"type": "rect", "in": "titlebar", "x": -132, "y": 11, "w": 7, "h": 26, "fill": "#C4561A"},
                 {"type": "rect", "in": "titlebar", "x": -120, "y": 11, "w": 7, "h": 26, "fill": "#E8752A"},
                 {"type": "rect", "in": "titlebar", "x": -108, "y": 11, "w": 3, "h": 26, "fill": "#F2A65A"},

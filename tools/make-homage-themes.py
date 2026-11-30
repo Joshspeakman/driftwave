@@ -3,7 +3,7 @@
 
 Wrote the homage themes (themes/*.json): tributes to computers, phones and consoles people loved.
 
-Design rules (the maintainer, 2026-11-18):
+Design rules (2026-11-18):
 - Nothing is drawn over the window's own parts: themes restyle the real window title ("windowTitle") instead of
   drawing a second one, and title-bar decorations live only in the free stretch between the title and the
   caption buttons (scene region "titlebar"). No fake taskbars, docks, icons or gadgets in the content area.
