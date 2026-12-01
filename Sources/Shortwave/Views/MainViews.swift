@@ -144,6 +144,11 @@ struct SettingsPage: View {
                         }
                     }
 
+                    GroupTitle(text: "Crash Log")
+                    FluentCard {
+                        ToggleRow(title: CrashLog.toggle, detail: CrashLog.caption, isOn: $settings.crashLog)
+                    }
+
                     GroupTitle(text: "Playback")
                     FluentCard {
                         ToggleRow(title: "Background Playback", detail: "Playback continues when the window is closed.",

@@ -47,6 +47,8 @@ final class Preferences {
     var lastStationID: String? { didSet { d.set(lastStationID, forKey: "lastStation") } }
     var discoverCountry: String { didSet { d.set(discoverCountry, forKey: "discoverCountry") } }
     /// The `-appearance light|dark` test flag overrides this key for a run.
+    /// The crash log (CrashLog.swift): on unless turned off.
+    var crashLog: Bool { didSet { d.set(crashLog, forKey: "crashLog") } }
     var theme: AppTheme { didSet { d.set(theme.rawValue, forKey: "appearance"); theme.apply(); Diagnostics.log("theme \(theme.rawValue)") } }
 
     init() {
@@ -60,6 +62,7 @@ final class Preferences {
             "librarySorting": StationSorting.name.rawValue,
             "libraryAscending": true,
             "volume": 1.0,
+            "crashLog": true,
         ])
         recordingMode = RecordingMode(rawValue: d.string(forKey: "recordingMode") ?? "") ?? .decide
         if let p = d.string(forKey: "trackDirectory"), !p.isEmpty {
@@ -78,6 +81,7 @@ final class Preferences {
         lastStationID = d.string(forKey: "lastStation")
         discoverCountry = d.string(forKey: "discoverCountry") ?? (Locale.current.region?.identifier ?? "US")
         theme = AppTheme(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
+        crashLog = d.bool(forKey: "crashLog")
     }
 
     var recorderConfig: SegmentRecorder.Config {

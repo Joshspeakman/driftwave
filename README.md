@@ -95,6 +95,16 @@ same features, same `library.json`, same test flags.
 | Temporary recordings | `~/Library/Caches/Shortwave/Recording/` (cleared at launch) |
 | Saved tracks (default) | `~/Music/Shortwave` |
 
+## Crash log
+
+**Settings › Crash Log** ("Keep a crash log") is on unless you turn it off. If Shortwave stops unexpectedly, a short log
+is saved in its support folder's `crash-logs` folder (the newest 20 are kept) and shown the next time it opens, with Copy,
+Show the file and **Send report…**. It holds the app and its build, the system's summary of the crash (where it stopped),
+your macOS version and Mac model and the settings that matter. Nothing personal is collected: the home folder, account
+and computer names, drive names and network addresses are removed, and no stations, recordings or other files are
+included. Nothing is sent on its own: Send report opens a GitHub issue page with the text filled in, which you read and
+submit yourself (it needs a GitHub account). The Mac app for now.
+
 ## Credits
 
 Inspired by Shortwave by Felix Häcker and contributors (GPL-3.0-or-later). This app doesn't contain Shortwave's code or artwork.

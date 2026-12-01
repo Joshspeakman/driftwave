@@ -95,6 +95,8 @@ final class AppModel {
             Task { await images.load(for: s); player.updateNowPlaying() }
         }
         Task { await refreshLibrary() }
+        let s = settings   // the crash log: the last run's crash, then this run noted (CrashLog.swift)
+        CrashSession.begin(enabled: s.crashLog) { "recording \(s.recordingMode.rawValue), background playback \(s.backgroundPlayback ? "on" : "off"), theme \(s.theme.rawValue)" }
         if Diagnostics.startMuted { player.isMuted = true }
         Diagnostics.log("launch testRun=\(Diagnostics.isTestRun) muted=\(player.isMuted)")
         if let p = Diagnostics.startPage.flatMap(Page.init(rawValue:)) { page = p }
