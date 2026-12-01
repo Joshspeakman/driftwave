@@ -84,6 +84,7 @@ final class AppModel {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
 
     init() {
+        CrashSession.watchIfAsked()   // the crash log's watcher, when this process is one (it never returns then)
         images = ImageStore(paths: paths)
         player = Player(settings: settings, paths: paths, api: api)
         library = LibraryFile.load(from: paths.library)
