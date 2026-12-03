@@ -45,7 +45,8 @@ const DROP_SETTLE: Duration = Duration::from_millis(150);
 enum Msg {
     /// Tracks read (new or changed), every accepted file's path in order (those too), and files looked at so far.
     Batch { tracks: Vec<Track>, paths: Vec<String>, seen: usize },
-    Done { unreadable: usize, missing: Vec<String>, stopped: bool },
+    /// `blocked`: folders Driftwave wasn't allowed to read; `absent`: places that weren't there.
+    Done { unreadable: usize, missing: Vec<String>, stopped: bool, blocked: Vec<String>, absent: Vec<String> },
 }
 
 /// Songs to bring in.
@@ -190,6 +191,23 @@ fn bring_in(roots: Vec<PathBuf>, known: HashMap<String, (u64, i64)>, scan: bool,
     let mut found: HashSet<String> = HashSet::new();
     let (mut seen, mut unreadable) = (0usize, 0usize);
     let mut sent = Instant::now();
+    // Places that can't be looked in at all: not there (a drive that's away), or not allowed (macOS asks before an
+    // app reads Documents, Downloads, the Desktop or another drive, and the answer may have been no).
+    let (mut blocked, mut absent) = (Vec::new(), Vec::new());
+    for r in &roots {
+        match std::fs::metadata(r) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => blocked.push(r.to_string_lossy().into_owned()),
+            Err(_) => absent.push(r.to_string_lossy().into_owned()),
+            Ok(m) if m.is_dir() => {
+                if let Err(e) = std::fs::read_dir(r) {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        blocked.push(r.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            Ok(_) => {}
+        }
+    }
     media::walk(&roots, &|| !cancel.load(Ordering::Relaxed), &mut |p| {
         seen += 1;
         let key = p.to_string_lossy().into_owned();
@@ -220,17 +238,19 @@ fn bring_in(roots: Vec<PathBuf>, known: HashMap<String, (u64, i64)>, scan: bool,
         let _ = tx.send(Msg::Batch { tracks, paths, seen });
     }
     let stopped = cancel.load(Ordering::Relaxed);
-    // A finished scan: the known files under the folders scanned that weren't there. (A stopped one can't say.)
+    // A finished scan: the known files under the folders scanned that weren't there. (A stopped one can't say, and
+    // a folder Driftwave may not read says nothing about its files.)
     let mut missing = Vec::new();
     if scan && !stopped {
         for path in known.keys() {
             let p = Path::new(path);
-            if !found.contains(path) && roots.iter().any(|r| p.starts_with(r)) && !p.exists() {
+            let under = |list: &[String]| list.iter().any(|r| p.starts_with(r));
+            if !found.contains(path) && roots.iter().any(|r| p.starts_with(r)) && !under(&blocked) && !p.exists() {
                 missing.push(path.clone());
             }
         }
     }
-    let _ = tx.send(Msg::Done { unreadable, missing, stopped });
+    let _ = tx.send(Msg::Done { unreadable, missing, stopped, blocked, absent });
 }
 
 impl App {
@@ -415,6 +435,10 @@ impl App {
                 ui.set_page("library".into());
             }
         }
+        // Before anything has played, the display says what a double-click plays.
+        if self.player.current.is_none() {
+            self.update_marquee();
+        }
         self.save_settings();
     }
 
@@ -569,13 +593,13 @@ impl App {
                         job.into_paths.extend(fresh);
                     }
                 }
-                Ok(Msg::Done { unreadable, missing, stopped }) => {
-                    done = Some((unreadable, missing, stopped));
+                Ok(Msg::Done { unreadable, missing, stopped, blocked, absent }) => {
+                    done = Some((unreadable, missing, stopped, blocked, absent));
                     break;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    done = Some((0, Vec::new(), true));
+                    done = Some((0, Vec::new(), true, Vec::new(), Vec::new()));
                     break;
                 }
             }
@@ -593,7 +617,7 @@ impl App {
                 self.media_show();
             }
         }
-        let Some((unreadable, missing, stopped)) = done else {
+        let Some((unreadable, missing, stopped, blocked, absent)) = done else {
             self.media.job = Some(job);
             return;
         };
@@ -620,6 +644,15 @@ impl App {
         if lost > 0 {
             said.push_str(&format!(" {} can't be found now.", songs(lost)));
         }
+        // A place that couldn't be looked in matters more than the counts: it's said instead.
+        let name = |p: &String| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+        if let Some(first) = blocked.first() {
+            let settings = if cfg!(target_os = "macos") { " Allow it in System Settings > Privacy & Security > Files and Folders." } else { "" };
+            said = format!("Driftwave isn't allowed to read {}.{settings}", name(first));
+        } else if let Some(first) = absent.first() {
+            said = format!("{} isn't there right now. Is its drive connected?", name(first));
+        }
+        log(&format!("media: blocked={blocked:?} absent={absent:?}"));
         if !job.spec.quiet {
             self.media_note(said);
         }
@@ -1004,9 +1037,15 @@ impl App {
         }
     }
 
-    /// Takes every song that can't be found out of the library.
+    /// The songs that can't be found right now.
+    fn media_gone(&self) -> HashSet<String> {
+        self.media.lib.tracks.iter().filter(|t| !Path::new(&t.path).is_file()).map(|t| t.path.clone()).collect()
+    }
+
+    /// Takes every song that can't be found out of the library. The asking is done by the caller (`menu_run`): with
+    /// a drive away, this is most of the library.
     fn media_remove_missing(&mut self) {
-        let gone: HashSet<String> = self.media.lib.tracks.iter().filter(|t| !Path::new(&t.path).is_file()).map(|t| t.path.clone()).collect();
+        let gone = self.media_gone();
         let n = self.media.lib.remove(&gone);
         self.media.missing.clear();
         self.media.reindex();
@@ -1110,7 +1149,6 @@ impl App {
                 }
                 self.media_show_list(&path);
             }
-            "prune" => self.media_remove_missing(),
             _ => {}
         }
     }
@@ -1232,6 +1270,33 @@ pub(crate) fn menu_run(app: &Rc<RefCell<App>>, id: &str) -> bool {
                 app.borrow_mut().media_delete_playlist(&file);
             }
         }
+        // Everything that can't be found, out of the library: said with its count first, since a drive that's away
+        // makes that most of the library.
+        "prune" => {
+            let (gone, total, test) = {
+                let a = app.borrow();
+                (a.media_gone().len(), a.media.lib.tracks.len(), a.args.test_run())
+            };
+            if gone == 0 {
+                app.borrow_mut().media_note("Every song is where it should be.".into());
+                return true;
+            }
+            let sure = test
+                || rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title("Remove Songs That Can't Be Found")
+                    .set_description(format!(
+                        "{} of your {} can't be found right now. If they're on a drive that isn't connected, cancel and connect it instead.\n\nRemove them from the library? The files themselves aren't touched.",
+                        songs(gone),
+                        songs(total)
+                    ))
+                    .set_buttons(rfd::MessageButtons::OkCancelCustom("Remove".into(), "Cancel".into()))
+                    .show()
+                    == rfd::MessageDialogResult::Custom("Remove".into());
+            if sure {
+                app.borrow_mut().media_remove_missing();
+            }
+        }
         _ => app.borrow_mut().media_menu_do(what, a, b),
     }
     true
@@ -1323,14 +1388,23 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         bring_in(vec![dir.clone()], known, true, Arc::new(AtomicBool::new(false)), tx);
         let msgs: Vec<Msg> = rx.try_iter().collect();
-        let Some(Msg::Done { unreadable, missing, stopped }) = msgs.last() else { panic!("the worker always ends with Done") };
+        let Some(Msg::Done { unreadable, missing, stopped, blocked, absent }) = msgs.last() else { panic!("the worker always ends with Done") };
         assert_eq!((*unreadable, *stopped), (1, false));
         assert_eq!(missing, &vec![gone]);
+        assert!(blocked.is_empty() && absent.is_empty());
         assert!(msgs.iter().all(|m| !matches!(m, Msg::Batch { tracks, .. } if !tracks.is_empty())));
         // Stopped before it starts: nothing read, and no claim about what's missing.
         let (tx, rx) = mpsc::channel();
         bring_in(vec![dir.clone()], HashMap::new(), true, Arc::new(AtomicBool::new(true)), tx);
         assert!(matches!(rx.try_iter().last(), Some(Msg::Done { unreadable: 0, stopped: true, .. })));
+        // A place that isn't there (a drive that's away) is said, and nothing under it is called missing.
+        let away = dir.join("not-plugged-in");
+        let song = away.join("a.mp3").to_string_lossy().into_owned();
+        let (tx, rx) = mpsc::channel();
+        bring_in(vec![away.clone()], HashMap::from([(song.clone(), (1u64, 1i64))]), true, Arc::new(AtomicBool::new(false)), tx);
+        let Some(Msg::Done { absent, missing, .. }) = rx.try_iter().last() else { panic!("Done") };
+        assert_eq!(absent, vec![away.to_string_lossy().into_owned()]);
+        assert_eq!(missing, vec![song], "its songs are missing for now, which keeps them in the library");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

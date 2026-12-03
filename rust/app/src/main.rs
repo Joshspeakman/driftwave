@@ -641,6 +641,7 @@ impl App {
         self.marquee = match (station, self.player.title.is_empty()) {
             (Some(s), false) => format!("{}  ***  {}", self.player.title, s),
             (Some(s), true) => format!("{s}  ***  {}", self.player.state),
+            (None, _) if self.media.source == "library" => "DRIFTWAVE  ***  DOUBLE-CLICK A SONG TO PLAY".into(),
             (None, _) => "DRIFTWAVE  ***  DOUBLE-CLICK A STATION TO PLAY".into(),
         };
         if let Some(ui) = self.ui.upgrade() {

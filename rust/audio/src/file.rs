@@ -93,6 +93,7 @@ fn codec_name(params: &AudioCodecParameters) -> String {
         c if c == CODEC_ID_OPUS => "Opus".into(),
         c => match symphonia::default::get_codecs().get_audio_decoder(c) {
             Some(d) if d.codec.info.short_name.starts_with("pcm") => "PCM".into(),
+            Some(d) if d.codec.info.short_name.starts_with("adpcm") => "ADPCM".into(),
             Some(d) => d.codec.info.short_name.to_uppercase(),
             None => "unknown".into(),
         },
@@ -218,8 +219,13 @@ fn playable(params: &AudioCodecParameters) -> bool {
 }
 
 /// The track at `path`: its tags, length and format. An error (in words for the person) when it isn't audio
-/// Driftwave can play.
+/// Driftwave can play. A file whose data makes a reader panic is an error like any other: one bad file mustn't end
+/// a scan of thousands.
 pub fn read_track(path: &Path) -> Result<Track, String> {
+    std::panic::catch_unwind(|| read_track_unguarded(path)).unwrap_or_else(|_| Err("This file is damaged.".to_string()))
+}
+
+fn read_track_unguarded(path: &Path) -> Result<Track, String> {
     let mut o = open(path, false)?;
     if !playable(&o.params) {
         return Err(format!("Driftwave can't play {} audio.", codec_name(&o.params)));
@@ -314,6 +320,10 @@ fn wav_info(path: &Path, t: &mut Track) {
 
 /// The file's cover picture, as the image file it holds (JPEG or PNG bytes), if it has one.
 pub fn read_cover(path: &Path) -> Option<Vec<u8>> {
+    std::panic::catch_unwind(|| read_cover_unguarded(path)).ok().flatten()
+}
+
+fn read_cover_unguarded(path: &Path) -> Option<Vec<u8>> {
     let mut o = open(path, true).ok()?;
     let mut best: Option<Vec<u8>> = None;
     let mut meta = o.format.metadata();
@@ -389,8 +399,19 @@ pub(crate) fn run(path: &Path, output: &Arc<OutputShared>, timeline: &Arc<Timeli
             }
             let asked = timeline.seek.lock().unwrap().take();
             if let Some(to) = asked {
-                skip_seconds = seek(&mut o, to, output, timeline);
-                decoder.reset();
+                match seek(&mut o, to, output, timeline) {
+                    Some(skip) => {
+                        skip_seconds = skip;
+                        decoder.reset();
+                    }
+                    // The reader can't be trusted to move there: start the file again and drop audio up to the
+                    // place. Slower (it decodes its way there), but it arrives.
+                    None => {
+                        o = open(path, false)?;
+                        decoder = Decoder::new(&o.params)?;
+                        skip_seconds = to.max(0.0);
+                    }
+                }
                 resampler = None;
                 output.set_seeking(false);
             }
@@ -468,35 +489,33 @@ pub(crate) fn run(path: &Path, output: &Arc<OutputShared>, timeline: &Arc<Timeli
 }
 
 /// Moves to `to` seconds: fades out, empties the queue, and moves the reader. Returns the seconds of audio to drop
-/// to arrive exactly. The output is left held (`set_seeking`); the caller lets go once the decoder is reset.
-fn seek(o: &mut Opened, to: f64, output: &Arc<OutputShared>, timeline: &Arc<Timeline>) -> f64 {
+/// to arrive exactly, or None when the reader couldn't be moved there (the caller then decodes its way from the
+/// start). The output is left held (`set_seeking`); the caller lets go once the decoder is ready.
+fn seek(o: &mut Opened, to: f64, output: &Arc<OutputShared>, timeline: &Arc<Timeline>) -> Option<f64> {
     let to = match o.seconds {
         Some(len) => to.clamp(0.0, (len - 0.25).max(0.0)),
         None => to.max(0.0),
-    };
-    let rate = output.rate as f64;
-    let here = {
-        let (base, at) = *timeline.position.lock().unwrap();
-        base + output.played_frames().saturating_sub(at) as f64 / rate
     };
     output.set_seeking(true);
     let deadline = Instant::now() + Duration::from_millis(80);
     while output.is_running() && !output.faded_out() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(2));
     }
-    let ahead = output.buffered_seconds();
     output.clear();
+    *timeline.position.lock().unwrap() = (to, output.played_frames());
+    // symphonia's WAV reader lands in the wrong place in ADPCM (seen with IMA: a seek to 8 s of 12 ran off the end).
+    if codec_name(&o.params) == "ADPCM" {
+        return None;
+    }
     let time = Time::try_from_secs_f64(to).unwrap_or_default();
-    let (position, skip) = match o.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(o.track_id) }) {
+    match o.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(o.track_id) }) {
         Ok(s) => {
             let landed = o.time_base.and_then(|tb| tb.calc_time(s.actual_ts)).map(|t| t.as_secs_f64()).unwrap_or(to);
-            (to, (to - landed).clamp(0.0, 5.0))
+            // A seek lands on the packet before the place: a little early. Anywhere else, the reader is wrong.
+            (to - landed > -0.5 && to - landed < 30.0).then(|| (to - landed).max(0.0))
         }
-        // A file that can't be searched carries on from where its reader is: the queue's worth further on.
-        Err(_) => (here + ahead, 0.0),
-    };
-    *timeline.position.lock().unwrap() = (position, output.played_frames());
-    skip
+        Err(_) => None,
+    }
 }
 
 #[cfg(test)]

@@ -605,7 +605,7 @@ export component ClassicView inherits Rectangle {
         x: 0; y: fixed-h; width: root.width; height: list-h;
         TitleBar {
             x: 2 * u; y: 2 * u; width: parent.width - 4 * u; height: 10 * u; u: u; active: root.active;
-            title: Media.source == "library" ? "LIBRARY" : "STATIONS";
+            title: Media.source == "library" ? "LIBRARY  ·  " + Media.list-name : "STATIONS";
             drag => { root.drag(); }
             TitleButton { x: parent.width - 10 * u; y: 1 * u; u: u; glyph: "close"; clicked => { root.show-list = false; root.panels-changed(); } }
         }

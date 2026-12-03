@@ -20,7 +20,7 @@ url.workspace = true
 uuid.workspace = true
 # Radio needs MP3, AAC and Ogg Vorbis. Files from disk (file.rs) add the containers and lossless codecs people keep
 # music in, and the tags.
-symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "ogg", "vorbis", "isomp4", "flac", "alac", "wav", "aiff", "pcm", "id3v2", "id3v1"] }
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "ogg", "vorbis", "isomp4", "flac", "alac", "wav", "aiff", "pcm", "adpcm", "id3v2", "id3v1"] }
 cpal = "0.18"
 rustfft = "6"
 

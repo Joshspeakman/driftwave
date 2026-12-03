@@ -171,8 +171,13 @@ impl Engine {
         {
             let (output, stop, timeline, tx) = (output.clone(), stop.clone(), timeline.clone(), tx.clone());
             threads.push(thread::Builder::new().name("driftwave-stream".into()).spawn(move || {
-                if let Err(message) = source(output, stop, timeline.clone(), tx) {
-                    *timeline.failure.lock().unwrap() = Some(message);
+                // A reader or decoder that panics on damaged data fails this stream or file, rather than leaving it
+                // "loading" for ever.
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source(output, stop, timeline.clone(), tx)));
+                match ran {
+                    Ok(Ok(())) => {}
+                    Ok(Err(message)) => *timeline.failure.lock().unwrap() = Some(message),
+                    Err(_) => *timeline.failure.lock().unwrap() = Some("This couldn't be played: its data is damaged.".into()),
                 }
                 timeline.ended.store(true, Ordering::Relaxed);
             }).expect("stream thread"));
