@@ -106,11 +106,20 @@ pub fn clock(seconds: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-/// How tracks are ordered in the library: by artist, album, disc, track, then title, ignoring case.
+/// How tracks are ordered in the library: by artist, album, disc, track, then title, ignoring case. A file with no
+/// artist or album to go by keeps its folder's order instead: its folder stands in for the album, its name for the
+/// title.
 pub fn library_order(a: &Track, b: &Track) -> std::cmp::Ordering {
     let key = |t: &Track| {
         let artist = if t.album_artist.trim().is_empty() { t.artist.trim().to_lowercase() } else { t.album_artist.trim().to_lowercase() };
-        (artist, t.album.trim().to_lowercase(), t.disc_no, t.track_no, t.shown_title().to_lowercase(), t.path.clone())
+        let album = t.album.trim().to_lowercase();
+        if artist.is_empty() && album.is_empty() {
+            let p = Path::new(&t.path);
+            let folder = p.parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            return (artist, folder, 0, 0, name, t.path.clone());
+        }
+        (artist, album, t.disc_no, t.track_no, t.shown_title().to_lowercase(), t.path.clone())
     };
     key(a).cmp(&key(b))
 }
@@ -434,6 +443,14 @@ mod tests {
         assert_eq!(lib.find("/a.mp3").unwrap().title, "Uno");
         assert_eq!(lib.remove(&HashSet::from(["/c.mp3".to_string()])), 1);
         assert_eq!(lib.tracks.len(), 2);
+    }
+
+    #[test]
+    fn untagged_files_keep_their_folders_order() {
+        let mut lib = MediaLibrary::default();
+        let paths = ["/m/b/02 two.mp3", "/m/a/10 ten.mp3", "/m/b/01 one.mp3", "/m/a/09 nine.mp3"];
+        lib.add(paths.iter().map(|p| Track::from_path(Path::new(p))).collect());
+        assert_eq!(lib.tracks.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["/m/a/09 nine.mp3", "/m/a/10 ten.mp3", "/m/b/01 one.mp3", "/m/b/02 two.mp3"]);
     }
 
     #[test]

@@ -36,6 +36,7 @@ mod finding;
 mod full_menu;
 mod integration;
 mod look;
+mod media;
 mod paint;
 mod migrate;
 mod played;
@@ -214,6 +215,8 @@ struct App {
     list_units: f32,
     /// macOS: Classic's grip being dragged (see `follow_grip`).
     grip: Option<Grip>,
+    /// Your own music: the library, its playlists, and the file playing (media.rs).
+    media: media::MediaState,
     /// With DRIFTWAVE_LOG: milliseconds in the mini and big visualizers and in handing their pictures over.
     profile: [f64; 4],
     profile_since: Instant,
@@ -566,6 +569,7 @@ impl App {
     fn play_station(&mut self, station: Station) {
         let index = self.stations.iter().position(|s| s.id == station.id);
         self.stop();
+        self.media_left();
         let silent = self.args.test_run() && !self.args.flag("audible");
         let config = EngineConfig {
             silent,
@@ -621,6 +625,7 @@ impl App {
         }
         // What was recording won't finish (the songs recorded stay, to be saved, until Driftwave quits).
         self.played_stream_stopped();
+        self.media_stopped();
         self.player.playing = false;
         self.player.loading = false;
         self.player.writing = false;
@@ -653,8 +658,6 @@ impl App {
         units * u
     }
 
-    /// Keeps the window's height right for the panels shown: the player and visualizer are fixed, the list takes
-    /// what the person gave it (and keeps it while hidden).
     /// Classic's grip on macOS: the window's size is the size it had when pressed plus how far the pointer has gone
     /// since, read from the system. Each step stands alone, so the window can't run ahead of the pointer (adding up
     /// the travel past a grip that moves with the corner did, until the pointer was left outside the window), and
@@ -684,6 +687,8 @@ impl App {
         }
     }
 
+    /// Keeps the window's height right for the panels shown: the player and visualizer are fixed, the list takes
+    /// what the person gave it (and keeps it while hidden).
     fn fit_window(&mut self, ui: &MainWindow, panels_changed: bool) {
         let scale = ui.window().scale_factor();
         let size = ui.window().size().to_logical(scale);
@@ -752,8 +757,11 @@ impl App {
             }
         }
         let mut marquee_changed = false;
+        // A file's end or failure moves the queue on, once the events are read.
+        let (mut file_ended, mut file_failed) = (false, false);
         for e in events {
             match e {
+                Event::Ended => file_ended = true,
                 Event::State(PlayState::Loading) => {
                     self.player.loading = true;
                     self.player.state = "BUFFERING".into();
@@ -774,6 +782,7 @@ impl App {
                     self.player.title = why;
                     self.player.stopped = Some(now);
                     marquee_changed = true;
+                    file_failed = self.media.track.is_some();
                 }
                 Event::NowPlaying { title, .. } => {
                     log(&format!("now playing \"{title}\""));
@@ -811,14 +820,23 @@ impl App {
         if marquee_changed {
             self.update_marquee();
         }
-        // Time: listening time, or the clock.
+        if file_ended {
+            self.media_ended();
+        } else if file_failed {
+            self.media_failed();
+        }
+        self.tick_media(&ui, now);
+        // Time: listening time (for a file, the place in it), or the clock.
         if ui.get_clock_mode() {
             use chrono::Timelike;
             let local = chrono::Local::now();
             ui.set_minutes(local.hour() as i32);
             ui.set_seconds(local.minute() as i32);
         } else {
-            let t = self.player.started.map(|s| (now - s).as_secs()).unwrap_or(0);
+            let t = match self.media_position() {
+                Some(at) => at as u64,
+                None => self.player.started.map(|s| (now - s).as_secs()).unwrap_or(0),
+            };
             ui.set_minutes(((t / 60) % 100) as i32);
             ui.set_seconds((t % 60) as i32);
         }
@@ -1125,6 +1143,12 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(url) = args.get("playURL") {
         stations.insert(0, Station::new("test-url", "Test Stream", url));
     }
+    // Your own music (media.rs): a test run starts with none, and keeps what it's given in memory.
+    let media = media::MediaState::new(
+        if test { Default::default() } else { driftwave_core::media::MediaLibrary::load(&paths.media()) },
+        settings.get("source").and_then(Value::as_str).filter(|_| !test).unwrap_or("radio").to_string(),
+        settings.get("mediaList").and_then(Value::as_str).filter(|p| !p.is_empty() && !test).map(PathBuf::from),
+    );
 
     let ui = MainWindow::new()?;
     let vis_ids: Vec<&'static str> = visualizers::all().iter().map(|v| v.id()).collect();
@@ -1173,6 +1197,7 @@ fn main() -> Result<(), slint::PlatformError> {
         mini_dt: 0.0,
         list_units,
         grip: None,
+        media,
         profile: [0.0; 4],
         profile_since: Instant::now(),
         big_ms: 0.0,
@@ -1289,12 +1314,30 @@ fn main() -> Result<(), slint::PlatformError> {
                         a.look.pointer = None;
                     }
                 }
+                // Songs, folders and playlists dragged in (media.rs): one event a file.
+                winit::event::WindowEvent::HoveredFile(_) => {
+                    if let Ok(mut a) = w.try_borrow_mut() {
+                        a.media_hover(true);
+                    }
+                }
+                winit::event::WindowEvent::HoveredFileCancelled => {
+                    if let Ok(mut a) = w.try_borrow_mut() {
+                        a.media_hover(false);
+                    }
+                }
+                winit::event::WindowEvent::DroppedFile(path) => {
+                    if let Ok(mut a) = w.try_borrow_mut() {
+                        a.media_dropped(path.clone());
+                    }
+                }
                 _ => {}
             }
             slint::winit_030::EventResult::Propagate
         });
     }
     APP.with(|a| *a.borrow_mut() = Some(Rc::downgrade(&app)));
+    media::wire(&app, &ui);
+    app.borrow_mut().media_begin();
     ui.set_cards(ModelRc::from(app.borrow().cards.clone()));
     ui.set_tracks(ModelRc::from(app.borrow().tracks.clone()));
     // Temporary recordings left by a copy that didn't quit cleanly (only one copy runs per data folder).
@@ -1424,22 +1467,40 @@ fn main() -> Result<(), slint::PlatformError> {
     let a = app.clone();
     ui.on_play(move || {
         let mut app = a.borrow_mut();
+        if app.media_transport() {
+            app.media_play();
+            return;
+        }
         if app.player.engine.is_some() {
             return;
         }
         let selected = app.ui.upgrade().map(|u| u.get_selected()).and_then(|i| usize::try_from(i).ok()).and_then(|i| app.stations.get(i).cloned());
-        let pick = selected.or_else(|| app.player.current.clone()).or_else(|| app.stations.first().cloned());
+        // The station last played (a file from the library isn't one, though it stands in as one while it plays).
+        let last = app.player.current.clone().filter(|s| !s.id.starts_with("file:"));
+        let pick = selected.or(last).or_else(|| app.stations.first().cloned());
         if let Some(s) = pick {
             app.play_station(s);
         }
     });
     let a = app.clone();
-    ui.on_pause(move || a.borrow_mut().stop()); // live radio: pausing stops; play picks up live again
+    ui.on_pause(move || {
+        let mut app = a.borrow_mut();
+        // A file pauses where it is. Live radio stops; play picks it up live again.
+        if app.player.engine.is_some() && app.media.track.is_some() {
+            app.media_toggle_pause();
+        } else {
+            app.stop();
+        }
+    });
     let a = app.clone();
     ui.on_stop(move || a.borrow_mut().stop());
     let a = app.clone();
     ui.on_next(move || {
         let mut app = a.borrow_mut();
+        if app.media_transport() {
+            app.media_step(1);
+            return;
+        }
         let n = app.stations.len();
         if n > 0 {
             let i = app.player.station.map(|i| (i + 1) % n).unwrap_or(0);
@@ -1449,6 +1510,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let a = app.clone();
     ui.on_prev(move || {
         let mut app = a.borrow_mut();
+        if app.media_transport() {
+            app.media_step(-1);
+            return;
+        }
         let n = app.stations.len();
         if n > 0 {
             let i = app.player.station.map(|i| (i + n - 1) % n).unwrap_or(0);
@@ -1907,7 +1972,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     current: app.player.station,
                     station_name: station.map(|s| s.name.clone()),
                     title: app.player.title.clone(),
-                    playing: app.player.playing || app.player.loading,
+                    playing: (app.player.playing || app.player.loading) && !app.media.paused,
                     cover_url: station.and_then(|s| s.favicon_url.clone()),
                     notifications: app.settings.get("notifications").and_then(Value::as_bool).unwrap_or(false),
                 }
@@ -1921,6 +1986,8 @@ fn main() -> Result<(), slint::PlatformError> {
             for action in actions {
                 match action {
                     integration::Action::Play => ui.invoke_play(),
+                    // The system's pause: a file pauses where it is; radio stops.
+                    integration::Action::Stop | integration::Action::TogglePlay if view.playing && a.borrow().media.track.is_some() => ui.invoke_pause(),
                     integration::Action::Stop => ui.invoke_stop(),
                     integration::Action::TogglePlay if view.playing => ui.invoke_stop(),
                     integration::Action::TogglePlay => ui.invoke_play(),

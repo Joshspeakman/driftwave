@@ -5,6 +5,8 @@
 // scales the whole player crisply; the window's height beyond the player and visualizer goes to the station list.
 // Light comes from the top left: highlights on top and left edges, shadows under and to the right.
 
+import { Media, MediaRow } from "media.slint";
+
 export global Pal {
     in-out property <color> face: #2A2D38;
     in-out property <color> bevel-light: #5A5E6E;
@@ -463,7 +465,7 @@ export component ClassicView inherits Rectangle {
             Glyph {
                 x: 4 * u; y: 4.5 * u; width: 5 * u; height: 6 * u; view-w: 12px; view-h: 14px;
                 ink: root.playing ? Pal.lcd-lit : Pal.lcd-lit.transparentize(55%);
-                commands: root.playing ? "M 1 0 L 12 7 L 1 14 Z" : (root.loading ? "M 0 0 L 4 0 L 4 14 L 0 14 Z M 7 0 L 11 0 L 11 14 L 7 14 Z" : "M 0 1 L 12 1 L 12 13 L 0 13 Z");
+                commands: root.playing && !Media.paused ? "M 1 0 L 12 7 L 1 14 Z" : (root.loading || Media.paused ? "M 0 0 L 4 0 L 4 14 L 0 14 Z M 7 0 L 11 0 L 11 14 L 7 14 Z" : "M 0 1 L 12 1 L 12 13 L 0 13 Z");
             }
             // Recording: a steady lamp, never blinking.
             Led { x: 4 * u; y: 14 * u; width: 5.5 * u; height: 2.6 * u; lit: root.recording; tint: #FF7A4F; }
@@ -530,18 +532,27 @@ export component ClassicView inherits Rectangle {
             text: root.status; color: Pal.label.transparentize(15%); font-family: Pal.lcd-small-font; font-size: max(8.5px, 5.2 * u) * Pal.text-display; font-weight: 700;
         }
         if !shaded: Rectangle {
-            // The buffer gauge: how much of the stream is waiting to play (live radio has nothing to seek).
+            // The buffer gauge: how much of the stream is waiting to play (live radio has nothing to seek). For a file
+            // it's the place in the song instead: click or drag to move, and its length stands where LIVE does.
             x: 12 * u; y: 65 * u; width: 260 * u; height: 6 * u;
             // The groove, a gap, the light, a gap, LIVE: each clear of the next.
             property <length> gauge: self.width - max(27 * u, live.preferred-width + 17 * u);
+            property <float> place: seek-ta.pressed ? clamp(seek-ta.mouse-x / seek-ta.width, 0, 1) : (Media.length > 0 ? clamp(Media.position / Media.length, 0, 1) : 0);
             Well { width: gauge; height: parent.height; fill: Pal.groove; shade: 2px; border-radius: 3 * u; }
             Rectangle {
-                x: 1px; y: 1px; height: parent.height - 2px; width: max(0px, (gauge - 2px) * root.buffer); border-radius: 3 * u;
+                x: 1px; y: 1px; height: parent.height - 2px; width: max(0px, (gauge - 2px) * (Media.active ? parent.place : root.buffer)); border-radius: 3 * u;
                 background: @linear-gradient(90deg, Pal.fill-low.transparentize(45%) 0%, Pal.fill-low 100%);
                 Rectangle { y: 0; height: parent.height / 2; border-radius: parent.border-radius; background: #FFFFFF26; }
             }
-            Led { x: gauge + 4 * u; y: 1.5 * u; width: 5 * u; height: 3 * u; lit: root.playing; }
-            live := Text { x: gauge + 12.5 * u; y: (parent.height - self.height) / 2; text: "LIVE"; font-size: max(8px, 5 * u) * Pal.text-display; font-weight: 800;
+            seek-ta := TouchArea {
+                x: 0; width: parent.gauge; height: parent.height; enabled: Media.active && Media.length > 0;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) { Media.seek(clamp(self.mouse-x / self.width, 0, 1) * Media.length); }
+                }
+            }
+            Led { x: gauge + 4 * u; y: 1.5 * u; width: 5 * u; height: 3 * u; lit: root.playing && !Media.paused; }
+            live := Text { x: gauge + 12.5 * u; y: (parent.height - self.height) / 2; text: !Media.active ? "LIVE" : Media.length-text != "" ? Media.length-text : "FILE";
+                font-size: max(8px, 5 * u) * Pal.text-display; font-weight: 800;
                 color: Pal.label.transparentize(root.playing ? 0% : 55%); }
         }
         if !shaded: Rectangle {
@@ -553,7 +564,7 @@ export component ClassicView inherits Rectangle {
                     padding: 1px; spacing: 1px;
                     Transport { u: u; glyph: "prev"; clicked => { root.prev(); } }
                     Transport { u: u; glyph: "play"; on: root.playing; clicked => { root.play(); } }
-                    Transport { u: u; glyph: "pause"; clicked => { root.pause(); } }
+                    Transport { u: u; glyph: "pause"; on: Media.paused; clicked => { root.pause(); } }
                     Transport { u: u; glyph: "stop"; clicked => { root.stop(); } }
                     Transport { u: u; glyph: "next"; clicked => { root.next(); } }
                 }
@@ -594,11 +605,75 @@ export component ClassicView inherits Rectangle {
         x: 0; y: fixed-h; width: root.width; height: list-h;
         TitleBar {
             x: 2 * u; y: 2 * u; width: parent.width - 4 * u; height: 10 * u; u: u; active: root.active;
-            title: "STATIONS";
+            title: Media.source == "library" ? "LIBRARY" : "STATIONS";
             drag => { root.drag(); }
             TitleButton { x: parent.width - 10 * u; y: 1 * u; u: u; glyph: "close"; clicked => { root.show-list = false; root.panels-changed(); } }
         }
+        // Your own music: the list showing (All Music or a playlist). Only the rows in view exist, so a library of
+        // any size scrolls the same.
+        if Media.source == "library": Well {
+            x: 5 * u; y: 15 * u; width: 265 * u; height: max(10 * u, parent.height - 33 * u); fill: Pal.list-back; clip: true;
+            if Media.rows.length == 0: Text {
+                x: 8 * u; y: 6 * u; width: parent.width - 16 * u; wrap: word-wrap; horizontal-alignment: center;
+                text: Media.in-playlist ? "THIS PLAYLIST IS EMPTY\nDROP SONGS HERE" : "DROP SONGS, FOLDERS OR PLAYLISTS HERE\nOR RIGHT-CLICK FOR ADD FILES, ADD FOLDER AND SCAN";
+                color: Pal.list-text.transparentize(35%); font-size: max(8.5px, 5.2 * u) * Pal.text-list; font-family: Pal.lcd-small-font;
+            }
+            mfl := Flickable {
+                x: 1px; y: 1px; width: parent.width - 2px - 4 * u; height: parent.height - 2px;
+                content-height: Media.rows.length * root.list-row;
+                property <int> first: max(0, Math.floor(-self.content-y / root.list-row));
+                property <int> shown: max(0, min(Media.rows.length - self.first, Math.ceil(self.height / root.list-row) + 1));
+                // The row playing comes into view when the track changes.
+                property <int> tick: Media.reveal;
+                changed tick => {
+                    if (Media.playing >= 0 && self.content-height > self.height) {
+                        if (Media.playing * root.list-row < -self.content-y || (Media.playing + 1) * root.list-row > -self.content-y + self.height) {
+                            self.content-y = -clamp(Media.playing * root.list-row - self.height / 2 + root.list-row / 2, 0px, self.content-height - self.height);
+                        }
+                    }
+                }
+                for j in self.shown: Rectangle {
+                    property <int> i: mfl.first + j;
+                    property <MediaRow> t: Media.rows[self.i];
+                    property <bool> now: self.i == Media.playing;
+                    y: self.i * root.list-row; height: root.list-row; width: parent.width;
+                    background: self.i == Media.selected ? @linear-gradient(180deg, Pal.list-selected-back.brighter(12%) 0%, Pal.list-selected-back 100%)
+                        : (mt.has-hover ? Pal.list-selected-back.transparentize(78%) : (mod(self.i, 2) == 1 ? #FFFFFF07 : transparent));
+                    mt := TouchArea {
+                        clicked => { Media.selected = parent.i; }
+                        double-clicked => { Media.selected = parent.i; Media.play(parent.i); }
+                        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { Media.selected = parent.i; Media.row-menu(parent.i); } }
+                    }
+                    if self.now: Path {
+                        x: 2 * u; y: (parent.height - 4 * u) / 2; width: 3 * u; height: 4 * u; viewbox-width: 6; viewbox-height: 8; stroke: transparent;
+                        fill: parent.i == Media.selected ? Pal.list-selected-text : Pal.list-playing;
+                        commands: Media.paused ? "M 0 0 L 2 0 L 2 8 L 0 8 Z M 4 0 L 6 0 L 6 8 L 4 8 Z" : "M 0 0 L 6 4 L 0 8 Z";
+                    }
+                    Text {
+                        x: 6.5 * u; y: (parent.height - self.height) / 2; width: parent.width - 44 * u; overflow: elide;
+                        text: (parent.i + 1) + ". " + (parent.t.artist != "" ? parent.t.artist + " - " : "") + parent.t.title; font-size: max(8.5px, 5.2 * u) * Pal.text-list;
+                        color: (parent.i == Media.selected ? Pal.list-selected-text : (parent.now ? Pal.list-playing : Pal.list-text)).transparentize(parent.t.missing ? 55% : 0%);
+                        font-weight: parent.now ? 700 : 400;
+                    }
+                    Text {
+                        x: parent.width - self.width - 3 * u; y: (parent.height - self.height) / 2; width: 34 * u; horizontal-alignment: right; overflow: elide;
+                        text: parent.t.missing ? "MISSING" : parent.t.time; font-size: max(8px, 5 * u) * Pal.text-list; font-family: Pal.lcd-small-font;
+                        color: parent.i == Media.selected ? Pal.list-selected-text : Pal.list-text.transparentize(40%);
+                    }
+                }
+            }
+            if mfl.content-height > mfl.height: Rectangle {
+                x: parent.width - 4 * u; y: 1px; width: 3 * u - 1px; height: parent.height - 2px; background: #00000030; border-radius: 1.5 * u;
+                Rectangle {
+                    x: 0; width: parent.width; border-radius: parent.border-radius;
+                    height: max(6 * u, parent.height * mfl.height / mfl.content-height);
+                    y: (parent.height - self.height) * (-mfl.content-y / max(1px, mfl.content-height - mfl.height));
+                    background: @linear-gradient(90deg, Pal.button.brighter(30%) 0%, Pal.button 100%);
+                }
+            }
+        }
         Well {
+            visible: Media.source != "library";
             x: 5 * u; y: 15 * u; width: 265 * u; height: max(10 * u, parent.height - 33 * u); fill: Pal.list-back; clip: true;
             fl := Flickable {
                 x: 1px; y: 1px; width: parent.width - 2px - 4 * u; height: parent.height - 2px;
@@ -641,11 +716,21 @@ export component ClassicView inherits Rectangle {
         }
         Rectangle {
             x: 5 * u; y: parent.height - 16 * u; width: 265 * u; height: 12 * u;
-            Transport { x: 0; width: 20 * u; height: parent.height; u: u; glyph: "play"; clicked => { if (root.selected >= 0) { root.play-station(root.selected); } } }
-            Well {
-                x: 23 * u; width: 110 * u; height: parent.height; fill: Pal.lcd-back; shade: 3px;
-                Text { x: 3 * u; y: (parent.height - self.height) / 2; text: root.list-summary; color: Pal.lcd-lit; font-family: Pal.lcd-small-font; font-size: min(8.5 * u, max(8.5px, 5.2 * u) * Pal.text-display); font-weight: 700; }
+            Transport { x: 0; width: 20 * u; height: parent.height; u: u; glyph: "play";
+                clicked => {
+                    if (Media.source == "library") { if (Media.selected >= 0) { Media.play(Media.selected); } }
+                    else if (root.selected >= 0) { root.play-station(root.selected); }
+                }
             }
+            Well {
+                x: 23 * u; width: 104 * u; height: parent.height; fill: Pal.lcd-back; shade: 3px; clip: true;
+                Text { x: 3 * u; y: (parent.height - self.height) / 2; width: parent.width - 5 * u; overflow: elide;
+                    text: Media.source != "library" ? root.list-summary : (Media.status != "" ? Media.status : Media.summary).to-uppercase();
+                    color: Pal.lcd-lit; font-family: Pal.lcd-small-font; font-size: min(8.5 * u, max(8.5px, 5.2 * u) * Pal.text-display); font-weight: 700; }
+            }
+            // The two lists: radio's stations, and your own music.
+            Pill { x: 130 * u; y: 0; width: 31 * u; height: 12 * u; u: u; label: "RADIO"; on: Media.source != "library"; clicked => { Media.choose-source("radio"); } }
+            Pill { x: 163 * u; y: 0; width: 37 * u; height: 12 * u; u: u; label: "LIBRARY"; on: Media.source == "library"; clicked => { Media.choose-source("library"); } }
             Text {
                 x: parent.width - self.width - 12 * u; y: (parent.height - self.height) / 2;
                 text: root.layout-name + " layout"; color: Pal.label.transparentize(50%); font-size: max(8.5px, 5.2 * u);
@@ -655,6 +740,18 @@ export component ClassicView inherits Rectangle {
 
     // Grain and scanlines over everything.
     if Pal.skin-front-on: Image { x: 0; y: 0; width: root.width; height: root.height; source: Pal.skin-front; image-fit: fill; }
+
+    // Files held over the window: where they'll go.
+    if Media.dropping: Rectangle {
+        x: 0; y: 0; width: root.width; height: root.height; background: #000000A0;
+        Frame {
+            x: 20 * u; y: (parent.height - 34 * u) / 2; width: parent.width - 40 * u; height: 34 * u;
+            Emboss { x: (parent.width - self.width) / 2; y: 8 * u; text: "DROP TO ADD TO YOUR MUSIC"; ink: Pal.label; size: max(9px, 6 * u); family: Pal.body-font; spacing: 0.8 * u; }
+            Text { x: 6 * u; y: 20 * u; width: parent.width - 12 * u; horizontal-alignment: center; overflow: elide;
+                text: Media.in-playlist && Media.source == "library" ? "Songs go into " + Media.list-name : "Songs, folders and playlists";
+                color: Pal.label.transparentize(25%); font-size: max(8.5px, 5.2 * u); }
+        }
+    }
 
     // The resize grip, in the window's bottom-right corner: width scales the player, height grows the list.
     Rectangle {

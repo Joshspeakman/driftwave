@@ -181,7 +181,8 @@ impl App {
     }
 
     fn restart_for_recording(&mut self) {
-        if let Some(s) = self.player.current.clone().filter(|_| self.player.engine.is_some()) {
+        // (A file from the library isn't recorded: only a station restarts.)
+        if let Some(s) = self.player.current.clone().filter(|_| self.player.engine.is_some() && self.media.track.is_none()) {
             self.play_station(s);
         }
     }
@@ -406,6 +407,7 @@ pub(crate) fn quit_app(app: &std::rc::Rc<std::cell::RefCell<App>>) {
         a.save_settings();
         a.stop();
         a.forget_recordings();
+        a.media_save();
     }
     let _ = slint::quit_event_loop();
 }

@@ -67,6 +67,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticTermination</key><false/>
+  <key>NSDownloadsFolderUsageDescription</key><string>Driftwave plays the songs you keep in your Downloads folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Driftwave plays the songs you keep in your Documents folder.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Driftwave plays the songs you keep on your Desktop.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Driftwave plays the songs you keep on this drive.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Driftwave plays the songs you keep on this network drive.</string>
   <key>NSHumanReadableCopyright</key><string>Internet radio. Station data: radio-browser.info. Made with Slint.</string>
   <key>DriftwaveCommit</key><string>$COMMIT</string>
   <key>DriftwaveBranch</key><string>$BRANCH</string>

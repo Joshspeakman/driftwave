@@ -127,9 +127,20 @@ impl App {
     }
 
     /// The menu for a right-click on `part`.
-    fn classic_menu_items(&self, ui: &MainWindow, part: Part) -> Vec<Item> {
+    fn classic_menu_items(&mut self, ui: &MainWindow, part: Part) -> Vec<Item> {
         let mut items = Vec::new();
-        // What's under the pointer first.
+        // What's under the pointer first: a song in the library's list (media.rs), then the part's own.
+        let row = self.media.menu_row.take().filter(|_| part == Part::List);
+        let library = self.media_menu_items(row);
+        let (song, mut library) = match library.iter().position(|i| matches!(i, Item::Separator)).filter(|_| row.is_some()) {
+            Some(cut) => {
+                let mut l = library;
+                let rest = l.split_off(cut + 1);
+                (l, rest)
+            }
+            None => (Vec::new(), library),
+        };
+        items.extend(song);
         if let Some(key) = key_of(part) {
             let name = TEXTS.iter().find(|(k, _)| *k == key).map(|(_, n)| *n).unwrap_or("");
             items.push(Item::sub(format!("{name} Text Size"), self.sizes(key)));
@@ -152,9 +163,13 @@ impl App {
         items.push(Item::Separator);
         let playing = self.player.playing || self.player.loading;
         items.push(if playing { Item::action("stop", "Stop") } else { Item::action("play", "Play") });
-        items.push(Item::action("prev", "Previous Station"));
-        items.push(Item::action("next", "Next Station"));
+        let songs = self.media_transport();
+        items.push(Item::action("prev", if songs { "Previous Song" } else { "Previous Station" }));
+        items.push(Item::action("next", if songs { "Next Song" } else { "Next Station" }));
         items.push(Item::check("record", "Record Songs", self.player.armed));
+        items.push(Item::Separator);
+        // Radio or the library, and the library's own menu.
+        items.append(&mut library);
         items.push(Item::Separator);
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         items.push(Item::check("shade", "Windowshade Mode", ui.get_shaded()));
@@ -179,7 +194,7 @@ impl App {
 /// from inside an input event: the native menu runs its own loop until it closes.
 pub(crate) fn open(app: &Rc<RefCell<App>>, at: Option<(f32, f32)>) {
     let (items, host, ui) = {
-        let a = app.borrow();
+        let mut a = app.borrow_mut();
         let Some(ui) = a.ui.upgrade() else { return };
         let w = ui.window().size().to_logical(ui.window().scale_factor()).width;
         let part = at.map(|(x, y)| part_at(w, x, y, ui.get_shaded(), ui.get_show_vis())).unwrap_or(Part::Player);
@@ -227,6 +242,10 @@ pub(crate) fn run(app: &Rc<RefCell<App>>, ui: &MainWindow, id: &str) {
         }
         "double" => ui.invoke_toggle_double(),
         "quit" => played::quit_app(app),
+        // The library's choices (some open a dialog, which runs its own loop: nothing else is borrowed here).
+        _ if id.starts_with("media:") => {
+            crate::media::menu_run(app, id);
+        }
         _ => {
             if let Some(v) = id.strip_prefix("vis:") {
                 app.borrow_mut().set_vis(v);

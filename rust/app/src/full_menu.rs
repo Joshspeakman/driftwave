@@ -28,20 +28,33 @@ impl App {
         items
     }
 
-    fn full_menu_items(&self, ui: &MainWindow, card: Option<(String, i32)>) -> Vec<Item> {
+    fn full_menu_items(&mut self, ui: &MainWindow, card: Option<(String, i32)>) -> Vec<Item> {
         let mut items = card.map(|(source, i)| self.station_items(&source, i)).unwrap_or_default();
+        // The library (media.rs): a song right-clicked comes first, then Radio or Library and the library's own menu.
+        let row = self.media.menu_row.take();
+        let mut library = self.media_menu_items(row);
+        if row.is_some() {
+            if let Some(cut) = library.iter().position(|i| matches!(i, Item::Separator)) {
+                let rest = library.split_off(cut + 1);
+                items.append(&mut library);
+                library = rest;
+            }
+        }
         items.push(Item::action("classic", "Switch to Classic Layout"));
         items.push(Item::Separator);
         let playing = self.player.playing || self.player.loading;
         items.push(if playing { Item::action("stop", "Stop") } else { Item::action("play", "Play") });
-        items.push(Item::action("prev", "Previous Station"));
-        items.push(Item::action("next", "Next Station"));
+        let songs = self.media_transport();
+        items.push(Item::action("prev", if songs { "Previous Song" } else { "Previous Station" }));
+        items.push(Item::action("next", if songs { "Next Song" } else { "Next Station" }));
         items.push(Item::check("record", "Record Songs", self.player.armed));
+        items.push(Item::Separator);
+        items.append(&mut library);
         items.push(Item::Separator);
         let page = ui.get_page().to_string();
         items.push(Item::sub(
             "Go To",
-            [("library", "Library"), ("discover", "Discover"), ("search", "Search"), ("settings", "Settings")]
+            [("library", "Stations"), ("discover", "Discover"), ("search", "Search"), ("music", "Music"), ("settings", "Settings")]
                 .iter()
                 .map(|(id, name)| Item::check(format!("page:{id}"), *name, page == *id))
                 .collect(),
@@ -111,8 +124,15 @@ pub(crate) fn run(app: &Rc<RefCell<App>>, ui: &MainWindow, id: &str) {
             let on = !ui.global::<Scenery>().get_motion_on();
             ui.global::<Scenery>().invoke_motion_chosen(on);
         }
+        _ if id.starts_with("media:") => {
+            crate::media::menu_run(app, id);
+        }
         _ => {
             if let Some(page) = id.strip_prefix("page:") {
+                // Each page belongs to Radio or to the library: the switch follows.
+                if page != "settings" {
+                    app.borrow_mut().media_source(if page == "music" { "library" } else { "radio" });
+                }
                 ui.set_page(page.into());
             } else if let Some(a) = id.strip_prefix("appear:") {
                 ui.invoke_choose_appearance(a.into());

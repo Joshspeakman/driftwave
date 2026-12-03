@@ -2,6 +2,8 @@
 // Discover, Search, Settings) on a content card, and the player card beside them. Coloured from the theme's tokens
 // (fullpal.rs); drawn in vectors throughout.
 
+import { Media, MediaRow } from "media.slint";
+
 export global Th {
     // The theme's text is dark: a light UI.
     out property <bool> light-ui: (Th.card-text.red * 0.299 + Th.card-text.green * 0.587 + Th.card-text.blue * 0.114) < 128;
@@ -529,6 +531,8 @@ component Cover inherits Rectangle {
     in property <bool> small;
     in property <color> c1: #2F5BD3;
     in property <color> c2: #FF8A3D;
+    // A song from the library rather than a station: its placeholder is a note, not a mast.
+    in property <bool> song;
     border-radius: Th.radius-cover;
     clip: true;
     background: has-source && !small ? #00000000 : @linear-gradient(135deg, c1 0%, c2 100%);
@@ -555,7 +559,8 @@ component Cover inherits Rectangle {
     if !has-source: Path {
         x: parent.width * 0.32; y: parent.height * 0.3; width: parent.width * 0.36; height: parent.height * 0.4;
         viewbox-width: 24; viewbox-height: 26; fill: transparent; stroke: root.ink; stroke-width: max(1.5px, parent.width / 70);
-        commands: "M 12 10 L 5 26 M 12 10 L 19 26 M 7.5 20 L 16.5 20 M 6 4 Q 2.5 8 6 12 M 18 4 Q 21.5 8 18 12 M 3 1 Q -2 8 3 15 M 21 1 Q 26 8 21 15 M 12 7 L 12 10";
+        commands: root.song ? "M 8.5 21 A 3.5 3.5 0 1 1 8.49 21 M 8.5 21 L 8.5 5.5 L 20 3 L 20 18.5 M 20 18.5 A 3.5 3.5 0 1 1 19.99 18.5 M 8.5 10 L 20 7.5"
+            : "M 12 10 L 5 26 M 12 10 L 19 26 M 7.5 20 L 16.5 20 M 6 4 Q 2.5 8 6 12 M 18 4 Q 21.5 8 18 12 M 3 1 Q -2 8 3 15 M 21 1 Q 26 8 21 15 M 12 7 L 12 10";
     }
 }
 
@@ -1425,6 +1430,149 @@ component InfoRow inherits Rectangle {
     Text { x: 100px; width: parent.width - 100px; text: root.value; color: Th.card-text; font-size: 12px; overflow: elide; }
 }
 
+// ─────────── Your own music (media.rs fills `Media`) ───────────
+
+// Radio or Library: the two halves of the navigation pane's switch.
+component SourceSwitch inherits Rectangle {
+    height: 32px;
+    border-radius: Th.bevel ? 0px : Th.radius-control;
+    background: Th.control;
+    border-width: Th.bevel ? 0px : 1px;
+    border-color: Th.control-stroke;
+    HorizontalLayout {
+        padding: Th.bevel ? 0px : 2px; spacing: Th.bevel ? 0px : 2px;
+        for o[i] in ["Radio", "Library"]: Rectangle {
+            property <bool> on: (i == 1) == (Media.source == "library");
+            border-radius: Th.bevel ? 0px : max(0px, Th.radius-control - 2px);
+            background: Th.bevel ? (self.on ? Th.control.darker(8%) : Th.control) : self.on ? Th.accent : (sw-ta.has-hover ? Th.subtle : transparent);
+            sw-ta := TouchArea { clicked => { Media.choose-source(i == 1 ? "library" : "radio"); } }
+            if Th.bevel: Bevel { width: parent.width; height: parent.height; sunken: parent.on; }
+            Text {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; text: o; font-size: 13px;
+                font-weight: parent.on ? 600 : 400; color: parent.on && !Th.bevel ? Th.on-accent : Th.control-text;
+            }
+        }
+    }
+}
+
+// The library's page: the list showing (All Music or a playlist), with what adds to it. Only the rows in view exist,
+// so a library of any size scrolls the same.
+component MusicPage inherits Rectangle {
+    property <length> row-h: 34px;
+    property <length> list-w: self.width - 40px;
+    property <length> time-w: 64px;
+    property <length> num-w: 46px;
+    property <length> title-w: (self.list-w - self.time-w - self.num-w) * 0.44;
+    property <length> artist-w: (self.list-w - self.time-w - self.num-w) * 0.28;
+    PageTitle { x: 28px; y: 42px - self.height / 2; text: Media.list-name; }
+    HorizontalLayout {
+        x: 0; y: 26px; width: parent.width - 24px; height: 32px; alignment: end; spacing: 8px;
+        if Media.busy: Btn { text: "Stop"; clicked => { Media.cancel(); } }
+        Btn { text: "Add Files"; icon: "M 8 3 L 8 13 M 3 8 L 13 8"; clicked => { Media.add-files(); } }
+        Btn { text: "Add Folder"; icon: "M 1.5 4 L 6 4 L 7.5 5.5 L 14.5 5.5 L 14.5 12.5 L 1.5 12.5 Z"; clicked => { Media.add-folder(); } }
+        Btn { text: "Scan"; icon: "M 13 8 A 5 5 0 1 1 11.5 4.5 M 11.5 1.5 L 11.5 4.5 L 8.5 4.5"; enabled: !Media.busy; clicked => { Media.scan(); } }
+        Btn { icon-fill: "M 0.6 8 A 1.4 1.4 0 1 0 3.4 8 A 1.4 1.4 0 1 0 0.6 8 Z M 6.6 8 A 1.4 1.4 0 1 0 9.4 8 A 1.4 1.4 0 1 0 6.6 8 Z M 12.6 8 A 1.4 1.4 0 1 0 15.4 8 A 1.4 1.4 0 1 0 12.6 8 Z";
+            clicked => { Media.open-menu(); } }
+    }
+    Text { x: 30px; y: 68px; width: parent.width - 60px; overflow: elide; color: Th.text2; font-size: 12px;
+        text: Media.status != "" ? Media.status : Media.summary; }
+    if Media.rows.length == 0: VerticalLayout {
+        x: 40px; y: 150px; width: parent.width - 80px; height: 200px; spacing: 10px; alignment: center;
+        Text { text: Media.in-playlist ? "This Playlist Is Empty" : "No Music Yet"; color: Th.text; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+        Text { horizontal-alignment: center; wrap: word-wrap; color: Th.text2; font-size: 13px;
+            text: Media.in-playlist ? "Drop songs here, or right-click a song in All Music and choose Add to Playlist."
+                : "Drop songs, folders or playlists anywhere on this window. Or use Add Files or Add Folder, or Scan to look through your Music folder."; }
+    }
+    if Media.rows.length > 0: Rectangle {
+        x: 20px; y: 92px; width: root.list-w; height: 24px;
+        Text { x: root.num-w; y: 4px; text: "Title"; color: Th.text2; font-size: 11px; font-weight: 600; }
+        Text { x: root.num-w + root.title-w; y: 4px; text: "Artist"; color: Th.text2; font-size: 11px; font-weight: 600; }
+        Text { x: root.num-w + root.title-w + root.artist-w; y: 4px; text: "Album"; color: Th.text2; font-size: 11px; font-weight: 600; }
+        Text { x: parent.width - root.time-w; y: 4px; width: root.time-w - 12px; horizontal-alignment: right; text: "Time"; color: Th.text2; font-size: 11px; font-weight: 600; }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Th.card-stroke; }
+    }
+    list := Flickable {
+        x: 20px; y: 118px; width: root.list-w; height: max(0px, parent.height - 130px);
+        content-height: Media.rows.length * root.row-h;
+        property <int> first: max(0, Math.floor(-self.content-y / root.row-h));
+        property <int> shown: max(0, min(Media.rows.length - self.first, Math.ceil(self.height / root.row-h) + 1));
+        // The row playing comes into view when the track changes.
+        property <int> tick: Media.reveal;
+        changed tick => {
+            if (Media.playing >= 0 && self.content-height > self.height) {
+                if (Media.playing * root.row-h < -self.content-y || (Media.playing + 1) * root.row-h > -self.content-y + self.height) {
+                    self.content-y = -clamp(Media.playing * root.row-h - self.height / 2 + root.row-h / 2, 0px, self.content-height - self.height);
+                }
+            }
+        }
+        for j in self.shown: Rectangle {
+            property <int> i: list.first + j;
+            property <MediaRow> t: Media.rows[self.i];
+            property <bool> now: self.i == Media.playing;
+            property <color> ink: self.now ? Th.accent-text : Th.text;
+            y: self.i * root.row-h; height: root.row-h - 2px; width: parent.width; border-radius: Th.radius-control;
+            opacity: self.t.missing ? 0.45 : 1;
+            background: self.i == Media.selected ? Th.subtle : (row-ta.has-hover ? Th.subtle.transparentize(45%) : transparent);
+            row-ta := TouchArea {
+                clicked => { Media.selected = parent.i; }
+                double-clicked => { Media.selected = parent.i; Media.play(parent.i); }
+                pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { Media.selected = parent.i; Media.row-menu(parent.i); } }
+            }
+            if !self.now: Text { x: 0; y: (parent.height - self.height) / 2; width: root.num-w - 14px; horizontal-alignment: right; text: parent.i + 1; color: Th.text2; font-size: 12px; }
+            if self.now: Path {
+                x: root.num-w - 26px; y: (parent.height - 12px) / 2; width: 11px; height: 12px; viewbox-width: 11; viewbox-height: 12; stroke: transparent; fill: Th.accent-text;
+                commands: Media.paused ? "M 1 0 L 4 0 L 4 12 L 1 12 Z M 7 0 L 10 0 L 10 12 L 7 12 Z" : "M 1 0 L 11 6 L 1 12 Z";
+            }
+            Text { x: root.num-w; y: (parent.height - self.height) / 2; width: root.title-w - 12px; overflow: elide; text: parent.t.title; color: parent.ink; font-size: 13px; font-weight: parent.now ? 600 : 400; }
+            Text { x: root.num-w + root.title-w; y: (parent.height - self.height) / 2; width: root.artist-w - 12px; overflow: elide; text: parent.t.artist; color: parent.now ? parent.ink : Th.text2; font-size: 12px; }
+            Text { x: root.num-w + root.title-w + root.artist-w; y: (parent.height - self.height) / 2; width: parent.width - self.x - root.time-w - 8px; overflow: elide; text: parent.t.album; color: parent.now ? parent.ink : Th.text2; font-size: 12px; }
+            Text { x: parent.width - root.time-w; y: (parent.height - self.height) / 2; width: root.time-w - 12px; horizontal-alignment: right;
+                text: parent.t.missing ? "missing" : parent.t.time; color: parent.now ? parent.ink : Th.text2; font-size: 12px; }
+        }
+    }
+}
+
+// The player card while a file plays: where it is (drag to move), the track before and after, and what's next.
+component MediaDeck inherits Rectangle {
+    property <float> at: seek-ta.pressed ? clamp(seek-ta.mouse-x / seek-ta.width, 0, 1) : (Media.length > 0 ? clamp(Media.position / Media.length, 0, 1) : 0);
+    Text { x: 0; y: 3px; width: 44px; text: Media.position-text; color: Th.card-text2; font-size: 11px; }
+    Text { x: parent.width - 44px; y: 3px; width: 44px; horizontal-alignment: right; text: Media.length-text; color: Th.card-text2; font-size: 11px; }
+    Rectangle {
+        x: 46px; y: 0; width: parent.width - 92px; height: 20px;
+        Rectangle { y: 8px; height: 4px; border-radius: 2px; background: Th.control-stroke; }
+        Rectangle { x: 0; y: 8px; height: 4px; width: parent.width * root.at; border-radius: 2px; background: Th.accent; }
+        if Media.length > 0: Rectangle {
+            x: clamp(parent.width * root.at - 7px, -7px, parent.width - 7px); y: 3px; width: 14px; height: 14px;
+            border-radius: Th.radius-control <= 1px ? 1px : 7px; background: Th.control; border-width: 1px; border-color: Th.control-stroke;
+            Rectangle { x: 4px; y: 4px; width: 6px; height: 6px; border-radius: 3px; background: Th.accent; }
+        }
+        seek-ta := TouchArea {
+            enabled: Media.length > 0;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) { Media.seek(clamp(self.mouse-x / self.width, 0, 1) * Media.length); }
+            }
+        }
+    }
+    RoundButton { x: parent.width / 2 - 44px; y: 26px; width: 36px; height: 36px;
+        glyph: "M 3 3 L 5.2 3 L 5.2 13 L 3 13 Z M 13.5 3 L 13.5 13 L 6.2 8 Z"; clicked => { Media.previous(); } }
+    RoundButton { x: parent.width / 2 + 8px; y: 26px; width: 36px; height: 36px;
+        glyph: "M 10.8 3 L 13 3 L 13 13 L 10.8 13 Z M 2.5 3 L 9.8 8 L 2.5 13 Z"; clicked => { Media.next(); } }
+    Text { x: 2px; y: 72px; text: "Up Next"; color: Th.card-text2; font-size: 12px; font-weight: 600; }
+    if Media.upcoming.length == 0: Text { x: 2px; y: 96px; text: "Nothing after this."; color: Th.card-text2; font-size: 12px; }
+    Flickable {
+        x: -4px; y: 92px; width: parent.width + 8px; height: max(0px, parent.height - 94px);
+        content-height: Media.upcoming.length * 40px;
+        for t[i] in Media.upcoming: Rectangle {
+            y: i * 40px; height: 38px; width: parent.width; border-radius: Th.bevel ? 0px : Th.radius-control;
+            background: Th.bevel ? (up-ta.has-hover ? Th.selection : transparent) : (up-ta.has-hover ? Th.control : Th.subtle);
+            up-ta := TouchArea { clicked => { Media.play-upcoming(i); } }
+            Text { x: 10px; y: 4px; width: parent.width - 62px; text: t.title; color: Th.bevel && up-ta.has-hover ? Th.selection-text : Th.card-text; font-size: 12px; overflow: elide; }
+            Text { x: 10px; y: 21px; width: parent.width - 62px; text: t.artist; color: Th.bevel && up-ta.has-hover ? Th.selection-text : Th.card-text2; font-size: 11px; overflow: elide; }
+            Text { x: parent.width - 50px; y: 12px; width: 40px; horizontal-alignment: right; text: t.time; color: Th.bevel && up-ta.has-hover ? Th.selection-text : Th.card-text2; font-size: 11px; }
+        }
+    }
+}
+
 export component FullView inherits Rectangle {
     // Now playing and the library (shared with Classic through the window).
     in property <[StationCard]> stations;
@@ -1568,13 +1716,27 @@ export component FullView inherits Rectangle {
         x: root.inset; y: root.title-h + root.inset; width: pane-w - root.inset; height: parent.height - root.title-h - 2 * root.inset; background: Th.pane;
         VerticalLayout {
             padding: 6px; spacing: 2px;
-            NavItem { label: "Library"; selected: root.page == "library"; clicked => { root.page = "library"; }
+            // Radio's stations or your own music: each has its own pages below.
+            SourceSwitch { }
+            Rectangle { height: 6px; }
+            if Media.source != "library": NavItem { label: "Stations"; selected: root.page == "library"; clicked => { root.page = "library"; }
                 icon: "M 2 2 L 2 14 M 5 2 L 5 14 M 8.5 2.5 L 11.5 13.5 M 11 2 L 14 13"; }
-            NavItem { label: "Discover"; selected: root.page == "discover"; clicked => { root.page = "discover"; }
+            if Media.source != "library": NavItem { label: "Discover"; selected: root.page == "discover"; clicked => { root.page = "discover"; }
                 icon: "M 8 1.5 A 6.5 6.5 0 1 1 7.99 1.5 Z M 10.5 5.5 L 9 9 L 5.5 10.5 L 7 7 Z"; }
-            NavItem { label: "Search"; selected: root.page == "search"; clicked => { root.page = "search"; }
+            if Media.source != "library": NavItem { label: "Search"; selected: root.page == "search"; clicked => { root.page = "search"; }
                 icon: "M 6.5 2 A 4.5 4.5 0 1 1 6.49 2 Z M 9.8 9.8 L 14 14"; }
-            Rectangle { }
+            // The library: All Music, then each playlist.
+            if Media.source == "library": Flickable {
+                vertical-stretch: 1;
+                content-height: Media.lists.length * 38px;
+                for l[i] in Media.lists: NavItem {
+                    y: i * 38px; width: parent.width; label: l.name; selected: root.page == "music" && l.on;
+                    icon: i == 0 ? "M 6 12.5 A 2 2 0 1 1 5.99 12.5 M 6 12.5 L 6 3 L 13 1.5 L 13 11 M 13 11 A 2 2 0 1 1 12.99 11"
+                        : "M 2 4 L 14 4 M 2 8 L 14 8 M 2 12 L 9 12 M 11.5 10.5 L 14.5 12.2 L 11.5 14 Z";
+                    clicked => { root.page = "music"; Media.show-list(l.path); }
+                }
+            }
+            if Media.source != "library": Rectangle { }
             NavItem { label: root.show-player ? "Hide Player" : "Show Player"; clicked => { root.show-player = !root.show-player; }
                 icon: "M 1.5 2.5 L 14.5 2.5 L 14.5 13.5 L 1.5 13.5 Z M 10 2.5 L 10 13.5"; }
             NavItem { label: "Classic Mode"; clicked => { root.to-classic(); }
@@ -1614,7 +1776,7 @@ export component FullView inherits Rectangle {
         // Library.
         if root.page == "library": Rectangle {
             x: 0; y: 0; width: parent.width - root.player-w; height: parent.height;
-            PageTitle { x: 28px; y: 42px - self.height / 2; text: "Library"; }
+            PageTitle { x: 28px; y: 42px - self.height / 2; text: "Stations"; }
             Btn { x: parent.width - self.width - 64px; y: 26px; icon: "M 5 2 L 5 14 M 2 5 L 5 2 L 8 5 M 11 14 L 11 2 M 8 11 L 11 14 L 14 11"; text: root.sort-name; chevron: true; clicked => { root.cycle-sort(); } }
             Btn {
                 x: parent.width - 56px; y: 26px; icon-fill: "M 0.6 8 A 1.4 1.4 0 1 0 3.4 8 A 1.4 1.4 0 1 0 0.6 8 Z M 6.6 8 A 1.4 1.4 0 1 0 9.4 8 A 1.4 1.4 0 1 0 6.6 8 Z M 12.6 8 A 1.4 1.4 0 1 0 15.4 8 A 1.4 1.4 0 1 0 12.6 8 Z";
@@ -1642,7 +1804,7 @@ export component FullView inherits Rectangle {
             }
             if root.stations.length == 0: VerticalLayout {
                 x: 0; y: 120px; width: parent.width; height: 200px; spacing: 10px; alignment: center;
-                Text { text: "Your Library Is Empty"; color: Th.text; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+                Text { text: "No Stations Yet"; color: Th.text; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
                 Text { text: "Discover stations and add the ones you like."; color: Th.text2; font-size: 13px; horizontal-alignment: center; }
             }
             StationGrid {
@@ -1653,6 +1815,9 @@ export component FullView inherits Rectangle {
                 play(i) => { root.selected = i; root.play-station(i); }
             }
         }
+
+        // Your own music.
+        if root.page == "music": MusicPage { x: 0; y: 0; width: parent.width - root.player-w; height: parent.height; }
 
         // Discover: popular stations where you are, trending worldwide, or a random handful.
         if root.page == "discover": Rectangle {
@@ -2027,7 +2192,7 @@ export component FullView inherits Rectangle {
                     } }
                     Rectangle { height: 4px; }
                     Text { text: "No Playback"; color: Th.card-text; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
-                    Text { text: "Choose a station from your library, or discover new ones."; color: Th.card-text2; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                    Text { text: Media.source == "library" ? "Double-click a song to play it." : "Choose a station, or discover new ones."; color: Th.card-text2; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
                 }
                 if root.station != "": Rectangle {
                     property <length> top: Decor.dial ? 74px : 0px;
@@ -2042,7 +2207,7 @@ export component FullView inherits Rectangle {
                     property <length> y-rec: self.y-dec + self.bars-h + self.vu-h + (Decor.analyzer || Decor.vu ? 0px : 4px);
                     if Decor.dial: TuningDial { x: 16px; y: 16px; width: parent.width - 32px; }
                     Cover { x: (parent.width - parent.cover-s) / 2; y: 24px + parent.top; width: parent.cover-s; height: parent.cover-s;
-                        source: root.cover; has-source: root.has-cover; small: root.cover-small; c1: root.cover-c1; c2: root.cover-c2; }
+                        source: root.cover; has-source: root.has-cover; small: root.cover-small; c1: root.cover-c1; c2: root.cover-c2; song: Media.active; }
                     name := Text { x: 20px; y: parent.y-name; width: parent.width - 40px; text: root.station; color: Th.card-text; font-size: 20px; font-weight: 600;
                         horizontal-alignment: center; wrap: word-wrap; max-height: 52px; overflow: elide; }
                     if !Decor.lcd: SongText { x: 20px; y: parent.y-song; width: parent.width - 40px; text: root.song != "" ? root.song : root.status; ink: Th.card-text; weight: 600; }
@@ -2054,10 +2219,15 @@ export component FullView inherits Rectangle {
                         VuMeter { channel: "L"; angle: Decor.vu-left; }
                         VuMeter { channel: "R"; angle: Decor.vu-right; }
                     }
+                    // Radio: play or stop (it's live). A file: play or pause.
                     RoundButton {
                         x: 24px; y: parent.y-ctl; primary: true;
-                        glyph: root.playing || root.loading ? "M 3 3 L 13 3 L 13 13 L 3 13 Z" : "M 4 2 L 14 8 L 4 14 Z";
-                        clicked => { if (root.playing || root.loading) { root.stop(); } else { root.play(); } }
+                        glyph: Media.active ? (root.playing && !Media.paused ? "M 3.5 3 L 6.8 3 L 6.8 13 L 3.5 13 Z M 9.2 3 L 12.5 3 L 12.5 13 L 9.2 13 Z" : "M 4 2 L 14 8 L 4 14 Z")
+                            : root.playing || root.loading ? "M 3 3 L 13 3 L 13 13 L 3 13 Z" : "M 4 2 L 14 8 L 4 14 Z";
+                        clicked => {
+                            if (Media.active) { Media.toggle-pause(); }
+                            else if (root.playing || root.loading) { root.stop(); } else { root.play(); }
+                        }
                     }
                     // Volume. The knob follows the drag here (as in Classic): Rust only sets the engine's level.
                     Rectangle {
@@ -2073,8 +2243,11 @@ export component FullView inherits Rectangle {
                             pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.volume = clamp(self.mouse-x / self.width, 0, 1); root.volume-changed(root.volume); } }
                         }
                     }
+                    // A file: where it is, the tracks around it, and what's next (in place of recording and the songs heard).
+                    if Media.active: MediaDeck { x: 16px; y: parent.y-rec; width: parent.width - 32px; height: max(0px, parent.height - parent.y-rec - 10px); }
                     // Recording.
                     Rectangle {
+                        visible: !Media.active;
                         x: 16px; y: parent.y-rec; width: parent.width - 32px; height: 52px; border-radius: Th.bevel ? 0px : Th.radius-control;
                         background: Th.control; border-width: Th.bevel ? 0px : 1px; border-color: Th.control-stroke;
                         rec-ta := TouchArea { clicked => { root.toggle-record(); } }
@@ -2088,13 +2261,14 @@ export component FullView inherits Rectangle {
                             text: !root.record-armed ? "Click to record each song as its own file." : Prefs.record-mode == "everything" ? "Save All: every song is kept." : "Decide per track: save below."; }
                     }
                     // Played songs.
-                    Text { x: 18px; y: parent.y-rec + 68px; text: "Played Tracks"; color: Th.card-text2; font-size: 12px; font-weight: 600; }
-                    if Th.bevel: Rectangle {
+                    Text { visible: !Media.active; x: 18px; y: parent.y-rec + 68px; text: "Played Tracks"; color: Th.card-text2; font-size: 12px; font-weight: 600; }
+                    if Th.bevel && !Media.active: Rectangle {
                         x: 12px; y: parent.y-rec + 88px; width: parent.width - 24px; height: max(0px, parent.height - parent.y-rec - 96px);
                         background: Th.bevel-light;
                         Bevel { width: parent.width; height: parent.height; sunken: true; }
                     }
                     played-list := Flickable {
+                        visible: !Media.active;
                         x: 12px; y: parent.y-rec + 90px; width: parent.width - 24px; height: max(0px, parent.height - parent.y-rec - 100px);
                         content-height: root.tracks.length * 40px;
                         for t[i] in root.tracks: Rectangle {
@@ -2125,7 +2299,7 @@ export component FullView inherits Rectangle {
                             }
                         }
                     }
-                    if !Th.bevel && root.tracks.length * 40px > played-list.height: Rectangle {
+                    if !Th.bevel && !Media.active && root.tracks.length * 40px > played-list.height: Rectangle {
                         x: played-list.x; y: played-list.y + played-list.height - 24px; width: played-list.width; height: 24px;
                         background: @linear-gradient(180deg, Th.card.transparentize(100%) 0%, Th.card 100%);
                     }
@@ -2139,6 +2313,19 @@ export component FullView inherits Rectangle {
     if Scenery.band-on && !Scenery.native: Rectangle {
         x: 0; y: Scenery.band-y; width: root.width; height: 140px;
         background: @linear-gradient(180deg, #FFFFFF00 0%, #FFFFFF09 50%, #FFFFFF00 100%);
+    }
+    // Files held over the window: where they'll go.
+    if Media.dropping: Rectangle {
+        x: 0; y: 0; width: root.width; height: root.height; background: #00000090;
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: min(420px, parent.width - 80px); height: 120px;
+            border-radius: Th.radius-card; background: Th.dialog; border-width: 2px; border-color: Th.accent;
+            VerticalLayout {
+                alignment: center; spacing: 8px; padding: 16px;
+                Text { text: "Drop to Add to Your Music"; color: Th.card-text; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                Text { text: Media.in-playlist && Media.source == "library" ? "Songs go into " + Media.list-name + "." : "Songs, folders and playlists."; color: Th.card-text2; font-size: 12px; horizontal-alignment: center; overflow: elide; }
+            }
+        }
     }
     // The spotlight: the dark closes in everywhere but round the pointer.
     if Scenery.spot-on: Rectangle {

@@ -264,7 +264,52 @@ pub fn read_track(path: &Path) -> Result<Track, String> {
         }
         meta.pop();
     }
+    if t.title.is_empty() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("wave")) {
+        wav_info(path, &mut t);
+    }
     Ok(t)
+}
+
+/// A WAV's own tags (its `LIST`/`INFO` chunk). symphonia 0.6.1 reads them and then drops them, so they're read here:
+/// the chunks before the audio, which is where encoders put them.
+fn wav_info(path: &Path, t: &mut Track) {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else { return };
+    let mut head = vec![0u8; 64 * 1024];
+    let n = f.read(&mut head).unwrap_or(0);
+    let b = &head[..n];
+    if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        return;
+    }
+    let le = |at: usize| b.get(at..at + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as usize);
+    let mut at = 12;
+    while let (Some(id), Some(len)) = (b.get(at..at + 4), le(at + 4)) {
+        if id == b"data" {
+            break;
+        }
+        let end = (at + 8 + len).min(b.len());
+        if id == b"LIST" && b.get(at + 8..at + 12) == Some(b"INFO") {
+            let mut p = at + 12;
+            while let (Some(key), Some(n)) = (b.get(p..p + 4), le(p + 4)) {
+                let Some(raw) = b.get(p + 8..(p + 8 + n).min(end)) else { break };
+                let text = String::from_utf8_lossy(raw).trim_matches(['\0', ' ']).to_string();
+                match key {
+                    b"INAM" => t.title = text,
+                    b"IART" => t.artist = text,
+                    b"IPRD" => t.album = text,
+                    b"IGNR" => t.genre = text,
+                    b"IPRT" | b"ITRK" => t.track_no = text.split('/').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+                    b"ICRD" => t.year = text.get(..4).and_then(|y| y.parse().ok()).unwrap_or(0),
+                    _ => {}
+                }
+                p += 8 + n + (n & 1);
+                if p >= end {
+                    break;
+                }
+            }
+        }
+        at += 8 + len + (len & 1);
+    }
 }
 
 /// The file's cover picture, as the image file it holds (JPEG or PNG bytes), if it has one.

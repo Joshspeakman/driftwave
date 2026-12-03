@@ -1,0 +1,73 @@
+// Your own music, as both layouts see it (app/src/media.rs fills it in): which list is showing (radio's stations or
+// the library's tracks), the tracks, the playlists, and the file playing. No colours here: each layout draws it in
+// its own way.
+
+// One track in the list showing.
+export struct MediaRow {
+    title: string,
+    artist: string,
+    album: string,
+    // "3:07", or empty when the file doesn't say.
+    time: string,
+    // The file can't be found right now (its drive may be away).
+    missing: bool,
+}
+
+// A list to show: All Music (an empty path) or a playlist.
+export struct MediaList {
+    name: string,
+    path: string,
+    on: bool,
+}
+
+export global Media {
+    // "radio": the stations. "library": your own music.
+    in-out property <string> source: "radio";
+    // The list showing, in order; the row playing (-1: none of these) and the row chosen.
+    in property <[MediaRow]> rows;
+    in property <int> playing: -1;
+    in-out property <int> selected: -1;
+    in property <string> list-name: "All Music";
+    // Whether the list showing is a playlist (rows can be taken out of it without leaving the library).
+    in property <bool> in-playlist;
+    in property <[MediaList]> lists;
+    // "1,204 TRACKS · 3 DAYS", and what an import is doing ("" when nothing is).
+    in property <string> summary;
+    in property <string> status;
+    in property <bool> busy;
+    // Files are being dragged over the window.
+    in property <bool> dropping;
+
+    // A file is what's playing (or paused, or last played), rather than a station.
+    in property <bool> active;
+    in property <bool> paused;
+    // Where it is and how long it is, in seconds (length 0: the file doesn't say), and both as text.
+    in property <float> position;
+    in property <float> length;
+    in property <string> position-text: "0:00";
+    in property <string> length-text;
+    // What plays next, soonest first.
+    in property <[MediaRow]> upcoming;
+    // Counts up when the row playing should be brought into view.
+    in property <int> reveal;
+
+    callback choose-source(string);
+    callback show-list(string);
+    callback play(int);
+    callback play-upcoming(int);
+    callback toggle-pause();
+    callback seek(float);
+    callback previous();
+    callback next();
+    callback add-files();
+    callback add-folder();
+    callback scan();
+    callback cancel();
+    callback save-playlist();
+    callback new-playlist();
+    callback import-playlist();
+    // A right-click on a row: the app's menu opens for it.
+    callback row-menu(int);
+    // The page's own menu button.
+    callback open-menu();
+}
