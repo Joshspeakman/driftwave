@@ -30,6 +30,14 @@ impl AppPaths {
     pub fn library(&self) -> PathBuf {
         self.support.join("library.json")
     }
+    /// Your own music: the tracks imported, the folders scanned and the playlists known (media.rs).
+    pub fn media(&self) -> PathBuf {
+        self.support.join("media.json")
+    }
+    /// Where "Save Playlist" starts.
+    pub fn playlists(&self) -> PathBuf {
+        self.support.join("Playlists")
+    }
     pub fn covers(&self) -> PathBuf {
         self.support.join("Covers")
     }

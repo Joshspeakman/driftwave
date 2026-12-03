@@ -8,6 +8,7 @@ pub mod hues;
 pub mod icy;
 pub mod id3;
 pub mod m4a;
+pub mod media;
 pub mod migration;
 pub mod ogg;
 pub mod playlist;

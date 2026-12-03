@@ -5,6 +5,7 @@
 pub mod analysis;
 pub mod decode;
 pub mod engine;
+pub mod file;
 pub mod hls;
 pub mod net;
 pub mod output;

@@ -13,6 +13,9 @@ use std::time::Duration;
 /// Frames kept for the meters, before volume and mute (what's playing, not what's heard).
 pub const TAP_FRAMES: usize = 4096;
 
+/// How long a pause or a seek takes to fade out, and to fade back in: long enough that the cut can't click.
+const FADE_SECONDS: f32 = 0.008;
+
 pub struct OutputShared {
     pub rate: u32,
     pub channels: usize,
@@ -27,6 +30,12 @@ pub struct OutputShared {
     running: AtomicBool,
     volume: AtomicU32,
     muted: AtomicBool,
+    /// Held (a file paused, or being moved to another place): the sound fades to nothing and the queue stops
+    /// draining; let go, it fades back in. Radio never holds.
+    paused: AtomicBool,
+    seeking: AtomicBool,
+    /// The fade's gain now, 0 to 1 (an f32's bits).
+    gate: AtomicU32,
     stop: AtomicBool,
     pub device_name: Mutex<String>,
     /// Diagnostics: with DRIFTWAVE_OUTPUT_WAV=<file>, up to 30 s of what goes to the device (after volume, before mute
@@ -48,6 +57,9 @@ impl OutputShared {
             running: AtomicBool::new(false),
             volume: AtomicU32::new(1f32.to_bits()),
             muted: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            seeking: AtomicBool::new(false),
+            gate: AtomicU32::new(1f32.to_bits()),
             stop: AtomicBool::new(false),
             device_name: Mutex::new(String::new()),
             capture: std::env::var_os("DRIFTWAVE_OUTPUT_WAV").map(|p| (Mutex::new(Vec::new()), std::path::PathBuf::from(p))),
@@ -132,6 +144,29 @@ impl OutputShared {
         self.muted.load(Ordering::Relaxed)
     }
 
+    /// Pauses (fades out and holds the queue) or carries on (fades back in).
+    pub fn set_paused(&self, on: bool) {
+        self.paused.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Held while the queue is swapped for audio from another place in the file.
+    pub fn set_seeking(&self, on: bool) {
+        self.seeking.store(on, Ordering::Relaxed);
+    }
+
+    fn held(&self) -> bool {
+        self.paused.load(Ordering::Relaxed) || self.seeking.load(Ordering::Relaxed)
+    }
+
+    /// Held and silent: the queue can be changed without a click.
+    pub fn faded_out(&self) -> bool {
+        self.held() && f32::from_bits(self.gate.load(Ordering::Relaxed)) <= 0.0
+    }
+
     /// The last `frames` frames played (before volume and mute), interleaved.
     pub fn tap(&self, frames: usize) -> Vec<f32> {
         let t = self.tap.lock().unwrap();
@@ -147,15 +182,36 @@ impl OutputShared {
     /// Fills one device buffer. Public so tests can check what reaches the device.
     pub fn fill(&self, out: &mut [f32]) {
         let mut wrote = 0;
-        if self.is_running() {
+        let held = self.held();
+        let mut gate = f32::from_bits(self.gate.load(Ordering::Relaxed));
+        if self.is_running() && !(held && gate <= 0.0) {
+            let step = 1.0 / (self.rate as f32 * FADE_SECONDS);
             let mut q = self.queue.lock().unwrap();
-            let n = out.len().min(q.len());
+            let mut n = out.len().min(q.len());
+            if held {
+                // Only the frames the fade needs: the rest waits in the queue for when it's let go.
+                n = n.min((gate / step).ceil() as usize * self.channels);
+            }
             for (o, s) in out.iter_mut().zip(q.drain(..n)) {
                 *o = s;
             }
+            drop(q);
             wrote = n;
-            if n < out.len() {
+            if n < out.len() && !held {
                 self.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+            if held || gate < 1.0 {
+                for frame in out[..n].chunks_mut(self.channels) {
+                    gate = if held { (gate - step).max(0.0) } else { (gate + step).min(1.0) };
+                    for s in frame {
+                        *s *= gate;
+                    }
+                }
+                // Nothing left to fade: it's silent already.
+                if held && n == 0 {
+                    gate = 0.0;
+                }
+                self.gate.store(gate.to_bits(), Ordering::Relaxed);
             }
         }
         for o in &mut out[wrote..] {
@@ -283,6 +339,44 @@ mod tests {
         s.set_muted(true);
         s.fill(&mut out);
         assert_eq!(out, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_pause_fades_out_keeps_the_queue_and_fades_back_in() {
+        let s = OutputShared::new(48000, 1, false);
+        s.push(&[1.0; 4000]);
+        s.set_running(true);
+        let mut out = [0f32; 1000];
+        s.fill(&mut out);
+        assert!(out.iter().all(|&v| v == 1.0), "full level while playing");
+        s.set_paused(true);
+        s.fill(&mut out);
+        // 8 ms at 48 kHz is 384 frames (one more if the steps round up): a ramp down with no step bigger than one
+        // part in 384, then silence. Only the fade's frames were taken from the queue.
+        let fade = 4000 - 1000 - s.buffered_frames();
+        assert!((384..=385).contains(&fade), "the fade took {fade} frames");
+        assert!(out[..fade].windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.003), "the fade is a smooth ramp");
+        assert!(out[fade - 1] <= 0.003 && out[fade..].iter().all(|&v| v == 0.0), "then nothing");
+        assert!(s.faded_out());
+        assert_eq!(s.underruns(), 0, "a pause isn't an underrun");
+        let played = s.played_frames();
+        s.fill(&mut out);
+        assert!(out.iter().all(|&v| v == 0.0));
+        assert_eq!(s.played_frames(), played, "time stands still while paused");
+        s.set_paused(false);
+        s.fill(&mut out);
+        assert!(out[0] > 0.0 && out[0] < 0.01, "it comes back from silence");
+        assert!(out[..fade].windows(2).all(|w| w[1] >= w[0]) && out[fade..].iter().all(|&v| v == 1.0), "and reaches full level");
+    }
+
+    #[test]
+    fn a_hold_with_nothing_queued_is_silent_at_once() {
+        let s = OutputShared::new(48000, 2, false);
+        s.set_running(true);
+        s.set_seeking(true);
+        let mut out = [0f32; 64];
+        s.fill(&mut out);
+        assert!(s.faded_out());
     }
 
     #[test]

@@ -31,6 +31,8 @@ const START_SECONDS: f64 = 1.5;
 const MAX_BUFFER_SECONDS: f64 = 12.0;
 /// Reconnect attempts in a row before giving up.
 const RECONNECTS: u32 = 5;
+/// A file starts as soon as a little of it is queued: it's all there already.
+const FILE_START_SECONDS: f64 = 0.1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayState {
@@ -53,6 +55,8 @@ pub enum Event {
     Saved(PathBuf),
     SaveFailed(String),
     Info(String),
+    /// A file played to its end (radio never ends: it fails).
+    Ended,
 }
 
 /// What the station sends, as decoded (HE-AAC reports its full rate and its stereo).
@@ -79,7 +83,7 @@ pub struct EngineConfig {
     pub probe_playlists: bool,
 }
 
-struct Timeline {
+pub(crate) struct Timeline {
     /// Frames pushed to the output so far.
     pushed: AtomicU64,
     /// (frame position, title), in order.
@@ -88,8 +92,18 @@ struct Timeline {
     ended: AtomicBool,
     failure: Mutex<Option<String>>,
     /// Decoded rate and channels of the newest block, and the best bitrate known.
-    format: Mutex<Option<(u32, u16)>>,
-    kbps: Mutex<Option<u32>>,
+    pub(crate) format: Mutex<Option<(u32, u16)>>,
+    pub(crate) kbps: Mutex<Option<u32>>,
+    /// A file (file.rs), not a stream: it starts at once, can be paused and moved, and ends.
+    file: bool,
+    /// The file played through to its end.
+    pub(crate) finished: AtomicBool,
+    /// The file's length in seconds, if it says.
+    pub(crate) duration: Mutex<Option<f64>>,
+    /// Where in the file the output's frame count was last pinned: (seconds, frames played then). A seek moves it.
+    pub(crate) position: Mutex<(f64, u64)>,
+    /// A place asked for (seconds), waiting for the file's thread.
+    pub(crate) seek: Mutex<Option<f64>>,
 }
 
 impl Timeline {
@@ -110,8 +124,28 @@ pub struct Engine {
 impl Engine {
     /// Starts playing `url`. Events arrive on the returned receiver.
     pub fn play(url: &str, config: EngineConfig) -> (Engine, Receiver<Event>) {
+        let url = url.to_string();
+        let silent = config.silent;
+        Engine::start(silent, false, move |output, stop, timeline, tx| {
+            let mut s = Stream { config, output, stop, timeline, tx, tracks: HashMap::new(), icy_br: None };
+            s.run(&url)
+        })
+    }
+
+    /// Starts playing the audio file at `path`. It can be paused and moved (`set_paused`, `seek`), and
+    /// `Event::Ended` says when it has played through. `silent`: a test run, as in [`EngineConfig`].
+    pub fn play_file(path: &std::path::Path, silent: bool) -> (Engine, Receiver<Event>) {
+        let path = path.to_path_buf();
+        Engine::start(silent, true, move |output, stop, timeline, tx| crate::file::run(&path, &output, &timeline, &stop, &tx))
+    }
+
+    fn start(
+        silent: bool,
+        file: bool,
+        source: impl FnOnce(Arc<OutputShared>, Arc<AtomicBool>, Arc<Timeline>, Sender<Event>) -> Result<(), String> + Send + 'static,
+    ) -> (Engine, Receiver<Event>) {
         let (tx, rx) = mpsc::channel();
-        let output = output::start(config.silent);
+        let output = output::start(silent);
         let stop = Arc::new(AtomicBool::new(false));
         let timeline = Arc::new(Timeline {
             pushed: AtomicU64::new(0),
@@ -120,20 +154,24 @@ impl Engine {
             failure: Mutex::new(None),
             format: Mutex::new(None),
             kbps: Mutex::new(None),
+            file,
+            finished: AtomicBool::new(false),
+            duration: Mutex::new(None),
+            position: Mutex::new((0.0, 0)),
+            seek: Mutex::new(None),
         });
         let _ = tx.send(Event::Info(format!(
             "output {} at {} Hz, {} ch{}",
             output.device_name.lock().unwrap(),
             output.rate,
             output.channels,
-            if config.silent { ", silent (test run)" } else { "" }
+            if silent { ", silent (test run)" } else { "" }
         )));
         let mut threads = Vec::new();
         {
-            let (url, config, output, stop, timeline, tx) = (url.to_string(), config.clone(), output.clone(), stop.clone(), timeline.clone(), tx.clone());
+            let (output, stop, timeline, tx) = (output.clone(), stop.clone(), timeline.clone(), tx.clone());
             threads.push(thread::Builder::new().name("driftwave-stream".into()).spawn(move || {
-                let mut s = Stream { config, output, stop, timeline: timeline.clone(), tx, tracks: HashMap::new(), icy_br: None };
-                if let Err(message) = s.run(&url) {
+                if let Err(message) = source(output, stop, timeline.clone(), tx) {
                     *timeline.failure.lock().unwrap() = Some(message);
                 }
                 timeline.ended.store(true, Ordering::Relaxed);
@@ -141,10 +179,47 @@ impl Engine {
         }
         {
             let (output, stop, timeline) = (output.clone(), stop.clone(), timeline.clone());
-            let timeline = timeline.clone();
             threads.push(thread::Builder::new().name("driftwave-control".into()).spawn(move || control(output, stop, timeline, tx)).expect("control thread"));
         }
         (Engine { output, stop, threads, analyzer: Mutex::new(Analyzer::new()), timeline }, rx)
+    }
+
+    /// Pauses a file (fading out) or carries on (fading in). Radio is live: stop it instead.
+    pub fn set_paused(&self, on: bool) {
+        if self.timeline.file {
+            self.output.set_paused(on);
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.output.is_paused()
+    }
+
+    /// Whether this is a file (it has a place and may have a length) rather than a stream.
+    pub fn is_file(&self) -> bool {
+        self.timeline.file
+    }
+
+    /// Moves a file to `seconds` from its start.
+    pub fn seek(&self, seconds: f64) {
+        if self.timeline.file {
+            *self.timeline.seek.lock().unwrap() = Some(seconds.max(0.0));
+        }
+    }
+
+    /// Where a file is, in seconds from its start (a place asked for counts at once). For a stream: the time played.
+    pub fn position(&self) -> f64 {
+        if let Some(to) = *self.timeline.seek.lock().unwrap() {
+            return to;
+        }
+        let (base, at) = *self.timeline.position.lock().unwrap();
+        let at_most = self.timeline.duration.lock().unwrap().unwrap_or(f64::MAX);
+        (base + self.output.played_frames().saturating_sub(at) as f64 / self.output.rate as f64).min(at_most)
+    }
+
+    /// A file's length in seconds, once it's open and if it says.
+    pub fn duration(&self) -> Option<f64> {
+        *self.timeline.duration.lock().unwrap()
     }
 
     /// The stream's own format, once audio has been decoded.
@@ -223,14 +298,20 @@ fn control(output: Arc<OutputShared>, stop: Arc<AtomicBool>, timeline: Arc<Timel
         }
         let buffered = output.buffered_seconds();
         let ended = timeline.ended.load(Ordering::Relaxed);
+        let start = if timeline.file { FILE_START_SECONDS } else { START_SECONDS };
         let next = match state {
-            PlayState::Loading if buffered >= START_SECONDS || (ended && buffered > 0.0) => PlayState::Playing,
+            PlayState::Loading if buffered >= start || (ended && buffered > 0.0) => PlayState::Playing,
             PlayState::Playing if output.buffered_frames() == 0 && !ended => PlayState::Loading,
             ref s => s.clone(),
         };
         let next = if ended && output.buffered_frames() == 0 {
             match timeline.failure.lock().unwrap().clone() {
                 Some(m) => PlayState::Failed(m),
+                // A file that played through has ended; nothing has failed.
+                None if timeline.finished.load(Ordering::Relaxed) => {
+                    let _ = tx.send(Event::Ended);
+                    break;
+                }
                 None => PlayState::Failed("The station stopped sending audio.".into()),
             }
         } else {
