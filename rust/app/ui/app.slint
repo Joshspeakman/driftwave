@@ -83,6 +83,7 @@ export component MainWindow inherits Window {
     out property <length> fixed-h: classic.fixed-h;
     out property <length> min-list-h: classic.min-list-h;
     in property <bool> manual-resize;
+    out property <bool> grip-held: classic.grip-held;
     callback resize();
     callback resize-by(length, length);
     callback pause();

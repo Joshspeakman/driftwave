@@ -396,6 +396,8 @@ export component ClassicView inherits Rectangle {
     // Where the OS can't resize from the corner (winit on macOS): the grip resizes by the mouse's travel.
     in property <bool> manual-resize;
     callback resize-by(length, length);
+    // Whether the grip is held, as Slint believes: the app clears it if the button came up where Slint never heard.
+    out property <bool> grip-held: grip.pressed;
     callback minimize();
     callback quit();
     callback play();
@@ -665,7 +667,7 @@ export component ClassicView inherits Rectangle {
             x: (4.2 + k * 2.2) * u; y: 6.6 * u; width: 1.4 * u; height: 1.4 * u; border-radius: 0.3 * u; background: #00000060;
             Rectangle { x: -1px; y: -1px; width: parent.width; height: parent.height; border-radius: parent.border-radius; background: Pal.bevel-light.transparentize(40%); }
         }
-        TouchArea {
+        grip := TouchArea {
             mouse-cursor: nwse-resize;
             pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.resize(); } }
             // The grip moves with the corner, so the travel since the press is always the next step.

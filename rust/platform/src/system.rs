@@ -1,7 +1,8 @@
 //! Small things only the system knows (macOS; elsewhere they return nothing and the app falls back):
 //! - [`short_time`]: the time now as the person's own settings write it (12 or 24 hours, their separators);
 //! - [`app_prefs`]: another app's saved settings, read only (the first launch brings the Swift Shortwave's across);
-//! - [`font_families`]: the installed font families (the theme editor's font pickers).
+//! - [`font_families`]: the installed font families (the theme editor's font pickers);
+//! - [`pointer`]: where the pointer is on screen and whether the left button is down, as the system knows it now.
 
 /// A saved setting's value.
 #[derive(Debug, Clone, PartialEq)]
@@ -12,7 +13,12 @@ pub enum PrefValue {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{app_prefs, font_families, short_time};
+pub use mac::{app_prefs, font_families, pointer, short_time};
+
+#[cfg(not(target_os = "macos"))]
+pub fn pointer() -> Option<((f64, f64), bool)> {
+    None
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn font_families() -> Vec<String> {
@@ -73,6 +79,21 @@ mod mac {
 
     fn class(name: &CStr) -> Option<&'static AnyClass> {
         AnyClass::get(name)
+    }
+
+    /// The pointer on screen (points, from the bottom left of the main screen, y up) and whether the left button is
+    /// down, read from the system now rather than from the window's events, which can miss a release (one that
+    /// happens outside the window, say).
+    pub fn pointer() -> Option<((f64, f64), bool)> {
+        let event = class(c"NSEvent")?;
+        // SAFETY: NSEvent's class methods `+mouseLocation` (an NSPoint, which is a CGPoint) and
+        // `+pressedMouseButtons` (an NSUInteger bit mask, bit 0 the left button); both may be called on any thread.
+        let (at, buttons) = unsafe {
+            let at: objc2_core_foundation::CGPoint = msg_send![event, mouseLocation];
+            let buttons: usize = msg_send![event, pressedMouseButtons];
+            (at, buttons)
+        };
+        Some(((at.x, at.y), buttons & 1 != 0))
     }
 
     /// The text of an NSString.

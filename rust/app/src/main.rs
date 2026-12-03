@@ -186,6 +186,14 @@ impl Slot {
     }
 }
 
+/// A drag of Classic's resize grip where the OS can't take it (macOS): where the pointer was on screen (points, y up)
+/// and the window's logical size when it was pressed.
+#[derive(Clone, Copy)]
+struct Grip {
+    from: (f64, f64),
+    size: (f32, f32),
+}
+
 struct App {
     ui: slint::Weak<MainWindow>,
     args: Args,
@@ -204,6 +212,8 @@ struct App {
     mini_dt: f32,
     /// The station list's height in units, kept while it's hidden.
     list_units: f32,
+    /// macOS: Classic's grip being dragged (see `follow_grip`).
+    grip: Option<Grip>,
     /// With DRIFTWAVE_LOG: milliseconds in the mini and big visualizers and in handing their pictures over.
     profile: [f64; 4],
     profile_since: Instant,
@@ -645,6 +655,35 @@ impl App {
 
     /// Keeps the window's height right for the panels shown: the player and visualizer are fixed, the list takes
     /// what the person gave it (and keeps it while hidden).
+    /// Classic's grip on macOS: the window's size is the size it had when pressed plus how far the pointer has gone
+    /// since, read from the system. Each step stands alone, so the window can't run ahead of the pointer (adding up
+    /// the travel past a grip that moves with the corner did, until the pointer was left outside the window), and
+    /// once the button is up the drag ends even if the window never heard the release. Slint then still holds the
+    /// grip pressed, which would turn every later mouse move into a resize and swallow clicks: it's let go.
+    fn follow_grip(&mut self, ui: &MainWindow) {
+        let Some(grip) = self.grip else { return };
+        match driftwave_platform::system::pointer() {
+            Some((at, true)) => {
+                let scale = ui.window().scale_factor();
+                let size = ui.window().size().to_logical(scale);
+                // Width scales the whole window (220–1100 as in the .slint); height goes to the list, and the
+                // tick's fit_window keeps it within what the panels need. Screen y goes up, so down is smaller.
+                let width = (grip.size.0 + (at.0 - grip.from.0) as f32).clamp(220.0, 1100.0);
+                let height = (grip.size.1 - (at.1 - grip.from.1) as f32).max(1.0);
+                if (width - size.width).abs() >= 0.5 || (height - size.height).abs() >= 0.5 {
+                    ui.window().set_size(slint::LogicalSize::new(width, height));
+                }
+            }
+            _ => {
+                self.grip = None;
+                if ui.get_grip_held() {
+                    log("classic grip: released outside the window");
+                    ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+                }
+            }
+        }
+    }
+
     fn fit_window(&mut self, ui: &MainWindow, panels_changed: bool) {
         let scale = ui.window().scale_factor();
         let size = ui.window().size().to_logical(scale);
@@ -679,6 +718,7 @@ impl App {
         self.frame += 1;
         let classic = ui.get_layout() == "classic";
         if classic {
+            self.follow_grip(&ui);
             self.fit_window(&ui, false);
         }
         // macOS: Classic resizes from its grip, so the window isn't resizable by the system there. Otherwise its
@@ -1132,6 +1172,7 @@ fn main() -> Result<(), slint::PlatformError> {
         marquee_dt: 0.0,
         mini_dt: 0.0,
         list_units,
+        grip: None,
         profile: [0.0; 4],
         profile_since: Instant::now(),
         big_ms: 0.0,
@@ -1316,7 +1357,7 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         }
     });
-    let weak = ui.as_weak();
+    let (a, weak) = (app.clone(), ui.as_weak());
     ui.on_resize(move || {
         if let Some(ui) = weak.upgrade() {
             // The OS's own resize from the corner (smooth, and snaps like any window).
@@ -1324,13 +1365,24 @@ fn main() -> Result<(), slint::PlatformError> {
                 .window()
                 .with_winit_window(|w: &winit::window::Window| w.drag_resize_window(winit::window::ResizeDirection::SouthEast).is_ok())
                 .unwrap_or(false);
-            // winit can't hand a corner resize to macOS: the grip does it from the mouse's travel instead.
+            // winit can't hand a corner resize to macOS: the grip does it from the pointer instead (follow_grip).
             ui.set_manual_resize(!supported);
+            if !supported {
+                let size = ui.window().size().to_logical(ui.window().scale_factor());
+                a.borrow_mut().grip = driftwave_platform::system::pointer()
+                    .filter(|&(_, down)| down)
+                    .map(|(from, _)| Grip { from, size: (size.width, size.height) });
+            }
         }
     });
-    let weak = ui.as_weak();
+    let (a, weak) = (app.clone(), ui.as_weak());
     ui.on_resize_by(move |dx, dy| {
         if let Some(ui) = weak.upgrade() {
+            if a.borrow().grip.is_some() {
+                a.borrow_mut().follow_grip(&ui);
+                return;
+            }
+            // Where the system can't say where the pointer is: by the mouse's travel past the grip.
             let size = ui.window().size().to_logical(ui.window().scale_factor());
             // Width scales the whole window (220–1100 as in the .slint); height goes to the list, and the
             // tick's fit_window keeps it within what the panels need.
