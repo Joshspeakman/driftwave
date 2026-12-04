@@ -45,6 +45,7 @@ mod scene;
 mod fullpal;
 mod palette;
 mod resources;
+mod video_trial;
 
 use driftwave_audio::{Engine, EngineConfig, Event, PlayState};
 use driftwave_core::radio_browser::USER_AGENT;
@@ -726,6 +727,7 @@ impl App {
         if classic {
             self.follow_grip(&ui);
             self.fit_window(&ui, false);
+            video_trial::tick(&ui, self.args.get("videoSpike"), self.args.get("videoMode"));
         }
         // macOS: Classic resizes from its grip, so the window isn't resizable by the system there. Otherwise its
         // corner resize zone, bigger than the edges, takes clicks on the close button 12 pt from the corner.

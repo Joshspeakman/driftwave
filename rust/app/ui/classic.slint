@@ -68,9 +68,12 @@ export struct Choice {
 
 // A panel of the player: brushed face, a dark outer line and a light inner one.
 component Frame inherits Rectangle {
+    // TRIAL: a see-through hole (video under the UI), the face drawn around it.
+    in property <bool> hole;
+    in property <length> hx; in property <length> hy; in property <length> hw; in property <length> hh;
     // Over the theme's picture, the face is tinted glass.
     property <float> see: Pal.skin-on ? Pal.see : 0;
-    background: @linear-gradient(180deg, Pal.face.brighter(9%).transparentize(self.see) 0%, Pal.face.transparentize(self.see) 38%,
+    background: hole ? transparent : @linear-gradient(180deg, Pal.face.brighter(9%).transparentize(self.see) 0%, Pal.face.transparentize(self.see) 38%,
         Pal.face.darker(10%).transparentize(self.see * 0.8) 100%);
     border-width: 1px;
     border-color: Pal.edge-on ? Pal.edge : Pal.bevel-dark.darker(25%);
@@ -79,6 +82,10 @@ component Frame inherits Rectangle {
         border-width: 1px; background: transparent;
         border-color: Pal.edge-on ? Pal.edge.mix(#FFFFFF, 0.45).transparentize(0.35) : Pal.bevel-light.transparentize(62%);
     }
+    if hole: Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: root.hy - 1px; background: Pal.face; }
+    if hole: Rectangle { x: 1px; y: root.hy + root.hh; width: parent.width - 2px; height: parent.height - root.hy - root.hh - 1px; background: Pal.face; }
+    if hole: Rectangle { x: 1px; y: root.hy; width: root.hx - 1px; height: root.hh; background: Pal.face; }
+    if hole: Rectangle { x: root.hx + root.hw; y: root.hy; width: parent.width - root.hx - root.hw - 1px; height: root.hh; background: Pal.face; }
     @children
 }
 
@@ -336,7 +343,9 @@ component Logo inherits Rectangle {
 
 // The Classic layout, as a view inside the app's one window (app.slint swaps it with the Full layout).
 export component ClassicView inherits Rectangle {
-    background: Pal.face.darker(20%);
+    // TRIAL: video under the UI shows through the visualizer slot.
+    in property <bool> video-hole;
+    background: video-hole ? transparent : Pal.face.darker(20%);
 
     // One unit: the window is 275 of them wide.
     out property <length> u: self.width / 275;
@@ -389,6 +398,11 @@ export component ClassicView inherits Rectangle {
     out property <length> main-h: shaded ? 13 * u : 102 * u;
     out property <length> vis-h: show-vis ? 104 * u : 0;
     out property <length> fixed-h: main-h + vis-h;
+    // TRIAL: the visualizer slot, in the window's points.
+    out property <length> slot-x: 6 * u;
+    out property <length> slot-y: main-h + 16 * u;
+    out property <length> slot-w: 263 * u;
+    out property <length> slot-h: 83 * u;
     out property <length> min-list-h: 62 * u;
     property <length> list-h: show-list ? max(0px, root.height - fixed-h) : 0;
     property <length> list-row: 8.5 * u * Pal.text-list;
@@ -580,6 +594,7 @@ export component ClassicView inherits Rectangle {
     // ───────────────────────── The visualizer ─────────────────────────
     if show-vis: Frame {
         x: 0; y: main-h; width: root.width; height: vis-h;
+        hole: root.video-hole; hx: 6 * u; hy: 16 * u; hw: 263 * u; hh: 83 * u;
         TitleBar {
             x: 2 * u; y: 2 * u; width: parent.width - 4 * u; height: 10 * u; u: u; active: root.active;
             title: "VISUALIZER  ·  " + root.vis-name;
@@ -589,10 +604,15 @@ export component ClassicView inherits Rectangle {
             TitleButton { x: parent.width - 10 * u; y: 1 * u; u: u; glyph: "close"; clicked => { root.show-vis = false; root.panels-changed(); } }
         }
         Well {
-            x: 5 * u; y: 15 * u; width: 265 * u; height: 85 * u; fill: #000000; shade: 0px;
+            x: 5 * u; y: 15 * u; width: 265 * u; height: 85 * u; fill: root.video-hole ? transparent : #000000; shade: 0px;
             Rectangle {
-                x: 1 * u; y: 1 * u; width: 263 * u; height: 83 * u; clip: true; background: #000000;
-                Image { width: parent.width; height: parent.height; source: root.vis-big; image-rendering: smooth; image-fit: fill; }
+                x: 1 * u; y: 1 * u; width: 263 * u; height: 83 * u; clip: true; background: root.video-hole ? transparent : #000000;
+                if !root.video-hole: Image { width: parent.width; height: parent.height; source: root.vis-big; image-rendering: smooth; image-fit: fill; }
+                // TRIAL: drawn by the UI, so it shows only if the UI is over the video.
+                if root.video-hole: Rectangle {
+                    x: 4 * u; y: 4 * u; width: 70 * u; height: 11 * u; background: #000000a0; border-radius: 2 * u;
+                    Text { text: "UI OVER VIDEO"; color: #ffd24a; font-size: 6.5 * u; horizontal-alignment: center; vertical-alignment: center; }
+                }
                 // Neon themes light the slot's edge.
                 Rectangle { border-width: 1px; border-color: Pal.glow; }
                 TouchArea { clicked => { root.next-vis(); } }

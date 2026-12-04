@@ -19,7 +19,13 @@ import "../../../assets/fonts/VT323-Regular.ttf";
 export component MainWindow inherits Window {
     title: "Driftwave";
     no-frame: true;
-    background: layout == "classic" ? Pal.face.darker(20%) : Scenery.on && Scenery.native ? transparent : Th.background;
+    // TRIAL: video under the UI (Classic's visualizer slot).
+    in property <bool> video-hole;
+    out property <length> slot-x: classic.slot-x;
+    out property <length> slot-y: classic.slot-y;
+    out property <length> slot-w: classic.slot-w;
+    out property <length> slot-h: classic.slot-h;
+    background: video-hole ? transparent : layout == "classic" ? Pal.face.darker(20%) : Scenery.on && Scenery.native ? transparent : Th.background;
     default-font-family: layout == "classic" ? Pal.body-font : Th.body-font;
     preferred-width: 1180px;
     preferred-height: 760px;
@@ -168,6 +174,7 @@ export component MainWindow inherits Window {
 
     classic := ClassicView {
         visible: root.layout == "classic";
+        video-hole: root.video-hole;
         width: parent.width;
         height: parent.height;
         station: root.station;

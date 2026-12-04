@@ -18,5 +18,7 @@ pub mod reopen;
 pub mod single;
 pub mod system;
 pub mod tray;
+/// THROWAWAY trial: libVLC video in the window (never merged).
+pub mod video_spike;
 #[cfg(windows)]
 pub mod winapp;

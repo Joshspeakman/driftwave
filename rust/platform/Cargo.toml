@@ -17,6 +17,7 @@ tray-icon = "0.26"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+libloading = "0.8"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSBundle", "NSError"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger"] }
 block2 = "0.6"
