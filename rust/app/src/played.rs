@@ -120,6 +120,8 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         let p = ui.global::<Prefs>();
         p.set_background(self.settings.get("backgroundPlayback").and_then(Value::as_bool).unwrap_or(true));
+        p.set_quit_on_close(self.quit_on_close());
+        p.set_tray_place(if cfg!(target_os = "macos") { "menu bar" } else { "notification area" }.into());
         p.set_notifications(self.settings.get("notifications").and_then(Value::as_bool).unwrap_or(false));
         p.set_keep(self.keep() as i32);
         let mode = self.record_mode();
@@ -138,6 +140,11 @@ impl App {
         p.set_min_text(duration_text(self.min_secs() as i64).into());
         p.set_max_text(duration_text(self.max_secs() as i64).into());
         ui.set_record_armed(self.player.armed);
+    }
+
+    /// Settings' "Quit when closed": the window's close button quits rather than leaving Driftwave in the tray.
+    pub(crate) fn quit_on_close(&self) -> bool {
+        self.settings.get("quitOnClose").and_then(Value::as_bool).unwrap_or(false)
     }
 
     pub(crate) fn set_pref(&mut self, k: &str, v: Value) {
@@ -412,10 +419,11 @@ pub(crate) fn quit_app(app: &std::rc::Rc<std::cell::RefCell<App>>) {
     let _ = slint::quit_event_loop();
 }
 
-/// Closing the window: with the notification-area icon, Driftwave keeps running there (still playing, with background
-/// playback on); without one, closing quits.
+/// Closing the window: with the menu bar / notification-area icon, Driftwave keeps running there (still playing, with
+/// background playback on); without one, or with "Quit when closed" on, closing quits.
 pub(crate) fn close_window(app: &std::rc::Rc<std::cell::RefCell<App>>, ui: &MainWindow, tray: bool) {
-    if !tray {
+    let quit_on_close = app.borrow().quit_on_close();
+    if !tray || quit_on_close {
         quit_app(app);
         return;
     }

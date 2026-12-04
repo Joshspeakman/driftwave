@@ -77,7 +77,7 @@ How it stays that small:
 | Your own stations | Add any stream; `.pls` and `.m3u` links are followed; choose a station's cover |
 | Now playing | Song titles from the stream (ICY, HLS ID3 tags, Ogg comments), in time with what you hear |
 | Recording | Save every song, decide for each one, or record nothing; shortest and longest lengths; your track folder. MP3 with its tags, AAC as a tagged `.m4a`, copied exactly, never re-encoded |
-| Background playback | Keeps playing in the notification area or menu bar; a notification for each new song |
+| Background playback | Keeps playing in the notification area or menu bar; a notification for each new song; or turn on Quit when closed so the close button quits |
 | Media controls | The system's media overlay and Now Playing, and the media keys |
 | Updates | In-app updates from GitHub Releases |
 

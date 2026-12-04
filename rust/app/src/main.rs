@@ -14,7 +14,8 @@
 //! Flags: -layout full|classic, -page <page>, -playURL <url>, -muted, -audible, -theme <id>, -vis <id>, -library <file>,
 //! -swapAt <s>[,<s>…], -still, -search <text>, -details <n>, -double, -shade, -noVis,
 //! -noList, -alwaysActive (keep moving while behind other windows, for measuring), -screenshot <file.bmp>,
-//! -screenshotDelay <s>, -quitAfter <s>.
+//! -screenshotDelay <s>, -quitAfter <s>, -quitOnClose (Settings' "Quit when closed" on), -closeAt <s> (the window's
+//! close button, pressed then).
 // A Windows app, not a console program: however it's opened (Start menu, Explorer, a debug build) it has no terminal
 // window beside it. Logs still reach a redirected stderr, as the test scripts use; a debug build run from a terminal
 // (cargo run) also writes them to that terminal (`attach_parent_console`).
@@ -73,7 +74,7 @@ thread_local! {
 /// The Full layout's window size by default.
 const FULL_SIZE: (f32, f32) = (1180.0, 760.0);
 
-const FLAGS: [&str; 18] = ["muted", "audible", "double", "shade", "noVis", "noList", "logLevels", "help", "alwaysActive", "inactive", "mediaControls", "tray", "still", "noValve", "customize", "giphy", "installUpdate", "fonts"];
+const FLAGS: [&str; 19] = ["muted", "audible", "double", "shade", "noVis", "noList", "logLevels", "help", "alwaysActive", "inactive", "mediaControls", "tray", "still", "noValve", "customize", "giphy", "installUpdate", "fonts", "quitOnClose"];
 /// The window's width at the normal size, and its station list's height (in units) by default.
 const DEFAULT_WIDTH: f32 = 412.0;
 const DEFAULT_LIST_UNITS: f32 = 110.0;
@@ -1134,6 +1135,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 s[k] = json!(v as i64);
             }
         }
+        if args.flag("quitOnClose") {
+            s["quitOnClose"] = json!(true);
+        }
         s
     } else {
         let mine = paths.support.join("settings.json");
@@ -1481,7 +1485,8 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.window().set_minimized(true);
         }
     });
-    // Closing the window (its close button, or Alt+F4): into the notification area when there is one, else quit.
+    // Closing the window (its close button, or Alt+F4): into the menu bar / notification area when there is one and
+    // Settings' "Quit when closed" is off, else quit.
     let tray_up = Rc::new(std::cell::Cell::new(false));
     let (a, weak, up) = (app.clone(), ui.as_weak(), tray_up.clone());
     ui.on_quit(move || {
@@ -1567,6 +1572,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let p = ui.global::<Prefs>();
         let a = app.clone();
         p.on_background_changed(move |on| a.borrow_mut().set_pref("backgroundPlayback", json!(on)));
+        let a = app.clone();
+        p.on_quit_on_close_changed(move |on| a.borrow_mut().set_pref("quitOnClose", json!(on)));
         let a = app.clone();
         p.on_keep_changed(move |n| a.borrow_mut().set_keep(n));
         let a = app.clone();
@@ -1950,6 +1957,18 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::Timer::single_shot(Duration::from_secs_f64(at), move || {
             let other = a.borrow().ui.upgrade().map(|u| if u.get_layout() == "classic" { "full" } else { "classic" }).unwrap_or("full");
             a.borrow_mut().set_layout(other);
+        });
+    }
+    // Test runs: -closeAt <s> does what every close button does, to check "Quit when closed" (with -tray, closing
+    // otherwise leaves Driftwave running in the menu bar / notification area).
+    let close_at = app.borrow().args.num("closeAt");
+    if let Some(at) = close_at {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_secs_f64(at), move || {
+            if let Some(ui) = weak.upgrade() {
+                log("closeAt: close button");
+                ui.invoke_quit();
+            }
         });
     }
     if let Some(s) = app.borrow().args.num("quitAfter") {

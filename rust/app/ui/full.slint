@@ -438,6 +438,10 @@ export global Upd {
 // Settings' playback and recording rows, and Played Tracks' Save.
 export global Prefs {
     in property <bool> background: true;
+    // Closing the window quits instead of keeping Driftwave in the menu bar / notification area.
+    in property <bool> quit-on-close;
+    // Where the tray icon lives: "menu bar" on a Mac.
+    in property <string> tray-place: "notification area";
     in property <bool> notifications;
     in property <bool> notifications-available;
     in property <int> keep: 10;
@@ -450,6 +454,7 @@ export global Prefs {
     in property <string> min-text;
     in property <string> max-text;
     callback background-changed(bool);
+    callback quit-on-close-changed(bool);
     callback notifications-changed(bool);
     callback keep-changed(int);
     callback record-mode-chosen(string);
@@ -1941,9 +1946,14 @@ export component FullView inherits Rectangle {
                 Rectangle { height: 8px; }
                 GroupHeading { text: "Playback"; }
                 SettingRow {
+                    label: "Quit when closed";
+                    note: "Closing the window quits Driftwave instead of keeping it in the " + Prefs.tray-place + ".";
+                    Switch { on: Prefs.quit-on-close; toggled(v) => { Prefs.quit-on-close-changed(v); } }
+                }
+                SettingRow {
                     label: "Background playback";
-                    note: "Keeps playing in the notification area when the window is closed.";
-                    Switch { on: Prefs.background; toggled(v) => { Prefs.background-changed(v); } }
+                    note: Prefs.quit-on-close ? "Doesn't apply while closing quits." : "Keeps playing in the " + Prefs.tray-place + " when the window is closed.";
+                    Switch { on: Prefs.background; enabled: !Prefs.quit-on-close; toggled(v) => { Prefs.background-changed(v); } }
                 }
                 SettingRow {
                     label: "Notifications";
