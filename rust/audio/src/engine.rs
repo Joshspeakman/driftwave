@@ -681,6 +681,7 @@ impl Stream {
                     None => vec![IcyEvent::Audio(data)],
                 };
                 let mut failure: Option<String> = None;
+                let mut pipe_stopped = false;
                 for e in events {
                     match e {
                         IcyEvent::Audio(a) => {
@@ -694,7 +695,14 @@ impl Stream {
                                         self.mark_title(&title);
                                     }
                                 }
-                                o.feed(a);
+                                if !o.feed(a) {
+                                    // The reader stopped while the station still sends (a page it couldn't read):
+                                    // without this the stream went silent for good. Its failure, if it gave one,
+                                    // is reported below; otherwise this connection ends and a new one (with a new
+                                    // reader) starts.
+                                    pipe_stopped = true;
+                                    break;
+                                }
                             } else if let (Some(sp), Some(sk)) = (splitter.as_mut(), sink.as_mut()) {
                                 let frames = sp.feed(&a);
                                 if let Err(m) = self.decode_frames(sk, frames) {
@@ -716,6 +724,9 @@ impl Stream {
                 }
                 if let Some(m) = failure.or_else(|| pipe.as_ref().and_then(|p| p.failure())) {
                     break Err(m);
+                }
+                if pipe_stopped {
+                    break Ok(());
                 }
             };
             result?;
@@ -901,10 +912,9 @@ impl ContainerPipe {
         ContainerPipe { tx: Some(tx), thread: Some(thread), failure }
     }
 
-    fn feed(&self, data: Vec<u8>) {
-        if let Some(tx) = self.tx.as_ref() {
-            let _ = tx.send(data);
-        }
+    /// False when the reader has stopped (it ended or failed): the connection is no use to it any more.
+    fn feed(&self, data: Vec<u8>) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(data).is_ok())
     }
 
     fn failure(&self) -> Option<String> {
