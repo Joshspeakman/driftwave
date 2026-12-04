@@ -7,7 +7,8 @@
 //! Flags: -playURL <url> (required), -audible, -muted, -quitAfter <s>, -volume <0–1>,
 //! -recordingMode everything|decide|nothing, -recordingMinimumDuration <s>,
 //! -recordingMaximumDuration <s>, -trackDirectory <dir>, -stationName <name>, -logLevels,
-//! -noProbe (don't peek at unknown links for playlists).
+//! -noProbe (don't peek at unknown links for playlists), -startSeconds <s> (the first cushion), -fixedBuffer (no
+//! growing after dropouts).
 //!
 //! Files from disk: -playFile <path> instead of -playURL (it quits when the file ends), with -pauseAt <s> and
 //! -resumeAt <s>, -seekAt <s> and -seekTo <s> (times since the start of the run), and -logPosition (a line a
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
-const BOOLEAN_FLAGS: [&str; 6] = ["audible", "muted", "logLevels", "noProbe", "help", "logPosition"];
+const BOOLEAN_FLAGS: [&str; 7] = ["audible", "muted", "logLevels", "noProbe", "help", "logPosition", "fixedBuffer"];
 
 fn log(s: &str) {
     eprintln!("[driftwave] {s}");
@@ -87,6 +88,8 @@ fn main() {
         track_dir,
         station_name: values.get("stationName").cloned().unwrap_or_else(|| "Test Stream".into()),
         probe_playlists: !flag("noProbe"),
+        start_seconds: num("startSeconds"),
+        fixed_buffer: flag("fixedBuffer"),
     };
     log(&format!("launch testRun=true muted={silent} player=rust"));
     let (engine, events) = match &file {

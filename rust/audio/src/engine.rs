@@ -25,10 +25,19 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// Start playing once this much audio is queued, and after an underrun.
-const START_SECONDS: f64 = 1.5;
-/// Stop reading ahead beyond this (only bursts and HLS get here; live streams pace themselves).
-const MAX_BUFFER_SECONDS: f64 = 12.0;
+/// A station starts once this much audio is queued (its first cushion against a poor connection). Measured on ten
+/// stations (2026-12-03): servers send several seconds at once on connect, so 5 s starts about as soon as 1.5 s did.
+pub const START_SECONDS: f64 = 5.0;
+/// After a second dropout within DROPOUT_WINDOW the cushion grows to the next of these, for the rest of that
+/// station: a connection that keeps dropping out will again. (Not after one: growing makes that dropout's own
+/// silence longer, and one blackout says little about the connection.) A live stream can't be read ahead of the station, so a bigger cushion only
+/// comes from waiting longer once; the data a stall held back then arrives at once and keeps it full.
+/// Capped at 15 s: on a connection slower than the stream every refill is a silence, and a longer one is worse.
+pub const GROW_SECONDS: [f64; 2] = [10.0, 15.0];
+const DROPOUT_WINDOW: Duration = Duration::from_secs(180);
+/// Stop reading ahead beyond this (catch-up after a stall, bursts, HLS). Must stay above the biggest cushion, or
+/// the cushion could never fill (a test checks).
+const MAX_BUFFER_SECONDS: f64 = 30.0;
 /// Reconnect attempts in a row before giving up.
 const RECONNECTS: u32 = 5;
 /// A file starts as soon as a little of it is queued: it's all there already.
@@ -81,6 +90,10 @@ pub struct EngineConfig {
     pub station_name: String,
     /// Peek at links with unknown content types in case they're playlists (local stations).
     pub probe_playlists: bool,
+    /// The first cushion, if not START_SECONDS (tests measure others).
+    pub start_seconds: Option<f64>,
+    /// Keep the cushion at its start size after dropouts (tests compare).
+    pub fixed_buffer: bool,
 }
 
 pub(crate) struct Timeline {
@@ -104,6 +117,9 @@ pub(crate) struct Timeline {
     pub(crate) position: Mutex<(f64, u64)>,
     /// A place asked for (seconds), waiting for the file's thread.
     pub(crate) seek: Mutex<Option<f64>>,
+    /// Seconds queued before playing starts (or starts again after a dropout), and whether dropouts grow it.
+    target: Mutex<f64>,
+    grow: bool,
 }
 
 impl Timeline {
@@ -126,7 +142,9 @@ impl Engine {
     pub fn play(url: &str, config: EngineConfig) -> (Engine, Receiver<Event>) {
         let url = url.to_string();
         let silent = config.silent;
-        Engine::start(silent, false, move |output, stop, timeline, tx| {
+        let start = config.start_seconds.unwrap_or(START_SECONDS).clamp(0.1, MAX_BUFFER_SECONDS - 1.0);
+        let grow = !config.fixed_buffer;
+        Engine::start(silent, false, start, grow, move |output, stop, timeline, tx| {
             let mut s = Stream { config, output, stop, timeline, tx, tracks: HashMap::new(), icy_br: None };
             s.run(&url)
         })
@@ -136,12 +154,14 @@ impl Engine {
     /// `Event::Ended` says when it has played through. `silent`: a test run, as in [`EngineConfig`].
     pub fn play_file(path: &std::path::Path, silent: bool) -> (Engine, Receiver<Event>) {
         let path = path.to_path_buf();
-        Engine::start(silent, true, move |output, stop, timeline, tx| crate::file::run(&path, &output, &timeline, &stop, &tx))
+        Engine::start(silent, true, FILE_START_SECONDS, false, move |output, stop, timeline, tx| crate::file::run(&path, &output, &timeline, &stop, &tx))
     }
 
     fn start(
         silent: bool,
         file: bool,
+        target: f64,
+        grow: bool,
         source: impl FnOnce(Arc<OutputShared>, Arc<AtomicBool>, Arc<Timeline>, Sender<Event>) -> Result<(), String> + Send + 'static,
     ) -> (Engine, Receiver<Event>) {
         let (tx, rx) = mpsc::channel();
@@ -159,6 +179,8 @@ impl Engine {
             duration: Mutex::new(None),
             position: Mutex::new((0.0, 0)),
             seek: Mutex::new(None),
+            target: Mutex::new(target),
+            grow,
         });
         let _ = tx.send(Event::Info(format!(
             "output {} at {} Hz, {} ch{}",
@@ -248,6 +270,11 @@ impl Engine {
         self.output.buffered_seconds()
     }
 
+    /// The cushion playing waits for now (it grows after dropouts).
+    pub fn buffer_target(&self) -> f64 {
+        *self.timeline.target.lock().unwrap()
+    }
+
     pub fn underruns(&self) -> u64 {
         self.output.underruns()
     }
@@ -296,6 +323,7 @@ fn control(output: Arc<OutputShared>, stop: Arc<AtomicBool>, timeline: Arc<Timel
     let _ = tx.send(Event::State(state.clone()));
     let mut current: Option<String> = None;
     let mut format: Option<StreamFormat> = None;
+    let mut last_dropout: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         if let Some(f) = timeline.stream_format().filter(|f| Some(*f) != format) {
             format = Some(f);
@@ -303,7 +331,7 @@ fn control(output: Arc<OutputShared>, stop: Arc<AtomicBool>, timeline: Arc<Timel
         }
         let buffered = output.buffered_seconds();
         let ended = timeline.ended.load(Ordering::Relaxed);
-        let start = if timeline.file { FILE_START_SECONDS } else { START_SECONDS };
+        let start = *timeline.target.lock().unwrap();
         let next = match state {
             PlayState::Loading if buffered >= start || (ended && buffered > 0.0) => PlayState::Playing,
             PlayState::Playing if output.buffered_frames() == 0 && !ended => PlayState::Loading,
@@ -323,6 +351,17 @@ fn control(output: Arc<OutputShared>, stop: Arc<AtomicBool>, timeline: Arc<Timel
             next
         };
         if next != state {
+            // A second dropout soon after another: wait for a bigger cushion this time, and keep it.
+            if state == PlayState::Playing && next == PlayState::Loading && timeline.grow {
+                if last_dropout.is_some_and(|t| t.elapsed() < DROPOUT_WINDOW) {
+                    let mut t = timeline.target.lock().unwrap();
+                    if let Some(g) = GROW_SECONDS.iter().copied().find(|&g| g > *t) {
+                        *t = g;
+                        let _ = tx.send(Event::Info(format!("buffer {g:.0} s after repeated dropouts")));
+                    }
+                }
+                last_dropout = Some(Instant::now());
+            }
             output.set_running(next == PlayState::Playing);
             let _ = tx.send(Event::State(next.clone()));
             let failed = matches!(next, PlayState::Failed(_));
@@ -496,7 +535,7 @@ impl Stream {
             if !by_ext && !self.config.probe_playlists {
                 return Ok((url, None));
             }
-            let conn = net::open(&url, &self.config.user_agent, true).map_err(|e| e.to_string())?;
+            let conn = net::open(&url, &self.config.user_agent, true, net::STREAM_READ_TIMEOUT).map_err(|e| e.to_string())?;
             let ct = conn.content_type.clone();
             if is_hls_type(ct.as_deref()) {
                 return Ok((conn.url.clone(), None));
@@ -530,7 +569,7 @@ impl Stream {
             }
             let conn = match first.take() {
                 Some(c) => Ok(c),
-                None => net::open(&url, &self.config.user_agent, true),
+                None => net::open(&url, &self.config.user_agent, true, net::STREAM_READ_TIMEOUT),
             };
             let conn = match conn {
                 Ok(c) => c,
@@ -951,6 +990,19 @@ mod tests {
             _ => None,
         }
     }
+
+    // Playing waits for the cushion and reading stops at the limit: a cushion at or over it would never fill.
+    // Checked when it builds.
+    const _: () = {
+        assert!(START_SECONDS < MAX_BUFFER_SECONDS);
+        assert!(GROW_SECONDS[0] > START_SECONDS);
+        let mut i = 0;
+        while i < GROW_SECONDS.len() {
+            assert!(GROW_SECONDS[i] + 5.0 <= MAX_BUFFER_SECONDS, "leave room for catch-up over the biggest cushion");
+            assert!(i == 0 || GROW_SECONDS[i] > GROW_SECONDS[i - 1]);
+            i += 1;
+        }
+    };
 
     #[test]
     fn flac_streams_are_recognised() {

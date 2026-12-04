@@ -580,6 +580,8 @@ impl App {
             track_dir: self.track_dir(),
             station_name: station.name.clone(),
             probe_playlists: station.is_local,
+            start_seconds: None,
+            fixed_buffer: false,
         };
         log(&format!("play {} silent={silent} record={}", station.name, self.player.armed));
         let (engine, events) = Engine::play(&station.stream_url, config);
@@ -889,7 +891,8 @@ impl App {
             }
             self.marquee_dt = 0.0;
             // The buffer gauge eases towards the engine's figure.
-            let target = self.player.engine.as_ref().map(|(e, _)| (e.buffered_seconds() / 12.0).clamp(0.0, 1.0) as f32).unwrap_or(0.0);
+            // Full at twice the cushion playing waits for (it grows after dropouts), and never less than 12 s.
+            let target = self.player.engine.as_ref().map(|(e, _)| (e.buffered_seconds() / (2.0 * e.buffer_target()).max(12.0)).clamp(0.0, 1.0) as f32).unwrap_or(0.0);
             let shown = ui.get_buffer();
             let next = shown + (target - shown) * driftwave_vis::analysis::ease(dt * 2.0, 0.3);
             if (next - shown).abs() > 0.004 {

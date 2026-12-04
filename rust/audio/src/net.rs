@@ -39,18 +39,21 @@ impl std::fmt::Display for NetError {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Between reads, not for the whole stream: a live stream never ends.
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// Between reads on a station's audio connection. A connection lost without a close (a Wi-Fi roam, a NAT that
+/// forgot it) only shows as silence: after this long the engine connects again while the cushion still plays.
+pub const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(8);
 
-fn agent() -> ureq::Agent {
+fn agent(read_timeout: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(CONNECT_TIMEOUT)
-        .timeout_read(READ_TIMEOUT)
+        .timeout_read(read_timeout)
         .redirects(0) // followed below, so https→http works and headers stay ours
         .build()
 }
 
 /// GET `url` with `Icy-MetaData: 1` (when `icy`), following up to 5 redirects.
-pub fn open(url: &Url, user_agent: &str, icy: bool) -> Result<Connection, NetError> {
-    let agent = agent();
+pub fn open(url: &Url, user_agent: &str, icy: bool, read_timeout: Duration) -> Result<Connection, NetError> {
+    let agent = agent(read_timeout);
     let mut url = url.clone();
     for _ in 0..6 {
         let mut req = agent.get(url.as_str()).set("User-Agent", user_agent);
@@ -64,7 +67,7 @@ pub fn open(url: &Url, user_agent: &str, icy: bool) -> Result<Connection, NetErr
             Err(e) => {
                 // ureq can't parse "ICY 200 OK"; old Shoutcast servers send it.
                 if url.scheme() == "http" {
-                    if let Ok(c) = open_raw(&url, user_agent, icy) {
+                    if let Ok(c) = open_raw(&url, user_agent, icy, read_timeout) {
                         return Ok(c);
                     }
                 }
@@ -87,12 +90,12 @@ pub fn open(url: &Url, user_agent: &str, icy: bool) -> Result<Connection, NetErr
 }
 
 /// GET over a plain socket, accepting `ICY 200 OK` as well as HTTP/1.x status lines.
-pub fn open_raw(url: &Url, user_agent: &str, icy: bool) -> io::Result<Connection> {
+pub fn open_raw(url: &Url, user_agent: &str, icy: bool, read_timeout: Duration) -> io::Result<Connection> {
     let host = url.host_str().ok_or_else(|| io::Error::other("no host"))?;
     let port = url.port_or_known_default().unwrap_or(80);
     let addr = (host, port).to_socket_addrs()?.next().ok_or_else(|| io::Error::other("no address"))?;
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(read_timeout))?;
     let path = match url.query() {
         Some(q) => format!("{}?{}", url.path(), q),
         None => url.path().to_string(),
@@ -130,7 +133,7 @@ pub fn open_raw(url: &Url, user_agent: &str, icy: bool) -> io::Result<Connection
 
 /// Fetches a small text body (a playlist), up to `max` bytes.
 pub fn fetch_text(url: &Url, user_agent: &str, max: usize) -> Result<(Url, Option<String>, String), NetError> {
-    let c = open(url, user_agent, false)?;
+    let c = open(url, user_agent, false, READ_TIMEOUT)?;
     let mut body = Vec::new();
     c.reader.take(max as u64).read_to_end(&mut body).map_err(|e| NetError::Other(e.to_string()))?;
     Ok((c.url, c.content_type, String::from_utf8_lossy(&body).into_owned()))
@@ -138,7 +141,7 @@ pub fn fetch_text(url: &Url, user_agent: &str, max: usize) -> Result<(Url, Optio
 
 /// Fetches a whole body (an HLS segment).
 pub fn fetch_bytes(url: &Url, user_agent: &str) -> Result<Vec<u8>, NetError> {
-    let c = open(url, user_agent, false)?;
+    let c = open(url, user_agent, false, READ_TIMEOUT)?;
     let mut body = Vec::new();
     c.reader.take(16 << 20).read_to_end(&mut body).map_err(|e| NetError::Other(e.to_string()))?;
     Ok(body)
