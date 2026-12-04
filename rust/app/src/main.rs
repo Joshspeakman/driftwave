@@ -215,6 +215,10 @@ struct App {
     list_units: f32,
     /// macOS: Classic's grip being dragged (see `follow_grip`).
     grip: Option<Grip>,
+    /// Set while the clock ticks: the window's new size waits in `pending_size` for the clock's timer to apply once
+    /// the app is no longer borrowed (see `size_window`).
+    in_tick: bool,
+    pending_size: Option<(f32, f32)>,
     /// Your own music: the library, its playlists, and the file playing (media.rs).
     media: media::MediaState,
     /// With DRIFTWAVE_LOG: milliseconds in the mini and big visualizers and in handing their pictures over.
@@ -670,14 +674,13 @@ impl App {
         let Some(grip) = self.grip else { return };
         match driftwave_platform::system::pointer() {
             Some((at, true)) => {
-                let scale = ui.window().scale_factor();
-                let size = ui.window().size().to_logical(scale);
+                let size = self.window_size(ui);
                 // Width scales the whole window (220–1100 as in the .slint); height goes to the list, and the
                 // tick's fit_window keeps it within what the panels need. Screen y goes up, so down is smaller.
                 let width = (grip.size.0 + (at.0 - grip.from.0) as f32).clamp(220.0, 1100.0);
                 let height = (grip.size.1 - (at.1 - grip.from.1) as f32).max(1.0);
                 if (width - size.width).abs() >= 0.5 || (height - size.height).abs() >= 0.5 {
-                    ui.window().set_size(slint::LogicalSize::new(width, height));
+                    self.size_window(ui, width, height);
                 }
             }
             _ => {
@@ -693,8 +696,7 @@ impl App {
     /// Keeps the window's height right for the panels shown: the player and visualizer are fixed, the list takes
     /// what the person gave it (and keeps it while hidden).
     fn fit_window(&mut self, ui: &MainWindow, panels_changed: bool) {
-        let scale = ui.window().scale_factor();
-        let size = ui.window().size().to_logical(scale);
+        let size = self.window_size(ui);
         let u = size.width / 275.0;
         let fixed = ui.get_fixed_h();
         let want = if ui.get_show_list() && !ui.get_shaded() {
@@ -713,7 +715,28 @@ impl App {
             fixed
         };
         if (want - size.height).abs() > 0.5 {
-            ui.window().set_size(slint::LogicalSize::new(size.width, want));
+            self.size_window(ui, size.width, want);
+        }
+    }
+
+    /// The window's size, or the size the clock has just given it and not yet applied.
+    fn window_size(&self, ui: &MainWindow) -> slint::LogicalSize {
+        match self.pending_size {
+            Some((width, height)) => slint::LogicalSize::new(width, height),
+            None => ui.window().size().to_logical(ui.window().scale_factor()),
+        }
+    }
+
+    /// Resizes the window, except while the clock ticks: then the size waits for the clock's timer, which applies it
+    /// once the app is no longer borrowed. The clock can run from the display's own callback, outside winit's event
+    /// handling, and there a resize is handled on the spot: Slint passes on a mouse move it was holding (the grip's,
+    /// mid-drag), and the grip's handler borrowing the app while the tick still held it was a panic inside an
+    /// AppKit notification, which aborts the program.
+    fn size_window(&mut self, ui: &MainWindow, width: f32, height: f32) {
+        if self.in_tick {
+            self.pending_size = Some((width, height));
+        } else {
+            ui.window().set_size(slint::LogicalSize::new(width, height));
         }
     }
 
@@ -1201,6 +1224,8 @@ fn main() -> Result<(), slint::PlatformError> {
         mini_dt: 0.0,
         list_units,
         grip: None,
+        in_tick: false,
+        pending_size: None,
         media,
         profile: [0.0; 4],
         profile_since: Instant::now(),
@@ -1425,10 +1450,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let (a, weak) = (app.clone(), ui.as_weak());
     ui.on_resize_by(move |dx, dy| {
         if let Some(ui) = weak.upgrade() {
-            if a.borrow().grip.is_some() {
-                a.borrow_mut().follow_grip(&ui);
+            // A move handed over in the middle of a resize can find the app busy: the clock follows the grip anyway.
+            let Ok(mut app) = a.try_borrow_mut() else { return };
+            if app.grip.is_some() {
+                app.follow_grip(&ui);
                 return;
             }
+            drop(app);
             // Where the system can't say where the pointer is: by the mouse's travel past the grip.
             let size = ui.window().size().to_logical(ui.window().scale_factor());
             // Width scales the whole window (220–1100 as in the .slint); height goes to the list, and the
@@ -1779,8 +1807,20 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // The clock: 24 a second.
     let timer = slint::Timer::default();
-    let a = app.clone();
-    timer.start(slint::TimerMode::Repeated, Duration::from_micros(41_667), move || a.borrow_mut().tick());
+    let (a, weak) = (app.clone(), ui.as_weak());
+    timer.start(slint::TimerMode::Repeated, Duration::from_micros(41_667), move || {
+        let resize = {
+            let mut app = a.borrow_mut();
+            app.in_tick = true;
+            app.tick();
+            app.in_tick = false;
+            app.pending_size.take()
+        };
+        // The window's new size, with the app let go (see App::size_window).
+        if let (Some((width, height)), Some(ui)) = (resize, weak.upgrade()) {
+            ui.window().set_size(slint::LogicalSize::new(width, height));
+        }
+    });
 
     // Test runs: play at once, take a snapshot, quit after a while.
     // (Read before playing: a borrow in an if-let's condition lasts through its body.)
