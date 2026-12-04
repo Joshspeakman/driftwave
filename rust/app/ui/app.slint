@@ -85,7 +85,6 @@ export component MainWindow inherits Window {
     out property <length> min-list-h: classic.min-list-h;
     in property <bool> manual-resize;
     out property <bool> grip-held: classic.grip-held;
-    callback resize();
     callback resize-by(length, length);
     callback pause();
     callback prev();
@@ -195,7 +194,7 @@ export component MainWindow inherits Window {
         version: root.version;
         manual-resize: root.manual-resize;
         drag => { root.drag(); }
-        resize => { root.resize(); }
+        resize-edge(e) => { root.resize-edge(e); }
         resize-by(dx, dy) => { root.resize-by(dx, dy); }
         minimize => { root.minimize(); }
         quit => { root.quit(); }

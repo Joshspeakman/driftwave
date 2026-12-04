@@ -23,7 +23,8 @@ Right-click anywhere for a menu, and on a station for that station's own: play i
 
 **Classic:** an LCD, a scrolling title, six original visualizers and a station list, stacked like the players of the
 Winamp years. Right-click anywhere for its menu: text sizes, the visualizer, the theme, windowshade mode and the way
-back to Full. It scales by dragging its corner, and the music carries on as you swap between the two.
+back to Full. It resizes from any edge or corner (the width scales it, the height goes to the list), and the music
+carries on as you swap between the two.
 
 | | | |
 |---|---|---|

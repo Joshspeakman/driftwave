@@ -13,12 +13,31 @@ pub enum PrefValue {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{app_prefs, font_families, pointer, short_time};
+pub use mac::{app_prefs, font_families, pointer, screen_area, set_window_frame, short_time, window_frame};
 
 #[cfg(not(target_os = "macos"))]
 pub fn pointer() -> Option<((f64, f64), bool)> {
     None
 }
+
+/// # Safety
+/// As on macOS (nothing happens elsewhere).
+#[cfg(not(target_os = "macos"))]
+pub unsafe fn window_frame(_ns_view: *mut std::ffi::c_void) -> Option<(f64, f64, f64, f64)> {
+    None
+}
+
+/// # Safety
+/// As on macOS (nothing happens elsewhere).
+#[cfg(not(target_os = "macos"))]
+pub unsafe fn screen_area(_ns_view: *mut std::ffi::c_void) -> Option<(f64, f64, f64, f64)> {
+    None
+}
+
+/// # Safety
+/// As on macOS (nothing happens elsewhere).
+#[cfg(not(target_os = "macos"))]
+pub unsafe fn set_window_frame(_ns_view: *mut std::ffi::c_void, _frame: (f64, f64, f64, f64)) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn font_families() -> Vec<String> {
@@ -94,6 +113,61 @@ mod mac {
             (at, buttons)
         };
         Some(((at.x, at.y), buttons & 1 != 0))
+    }
+
+    /// The window holding `ns_view`, if it's in one.
+    ///
+    /// # Safety
+    /// `ns_view` is a live NSView; call on the main thread.
+    unsafe fn window_of(ns_view: *mut c_void) -> Option<*mut AnyObject> {
+        if ns_view.is_null() {
+            return None;
+        }
+        let window: *mut AnyObject = msg_send![ns_view as *mut AnyObject, window];
+        (!window.is_null()).then_some(window)
+    }
+
+    /// The frame of the window holding `ns_view`: x, y, width, height in points, from the bottom left of the main
+    /// screen, y up (the same space as [`pointer`]).
+    ///
+    /// # Safety
+    /// `ns_view` is null or a live NSView (winit's `AppKitWindowHandle::ns_view`); call on the main thread.
+    pub unsafe fn window_frame(ns_view: *mut c_void) -> Option<(f64, f64, f64, f64)> {
+        let window = window_of(ns_view)?;
+        // SAFETY: `window` is a live NSWindow; `-frame` returns an NSRect (a CGRect).
+        let r: objc2_core_foundation::CGRect = msg_send![window, frame];
+        Some((r.origin.x, r.origin.y, r.size.width, r.size.height))
+    }
+
+    /// The part of the screen the window holding `ns_view` is on that windows may use: without the menu bar and
+    /// the Dock. Same space as [`window_frame`]. macOS keeps a window's frame inside it (the top below the menu
+    /// bar, the bottom above the Dock), so a resize that went past it would push the far edge instead.
+    ///
+    /// # Safety
+    /// As for [`window_frame`].
+    pub unsafe fn screen_area(ns_view: *mut c_void) -> Option<(f64, f64, f64, f64)> {
+        let window = window_of(ns_view)?;
+        // SAFETY: `window` is a live NSWindow; `-screen` is an NSScreen or nil, and `-visibleFrame` an NSRect.
+        let screen: *mut AnyObject = msg_send![window, screen];
+        if screen.is_null() {
+            return None;
+        }
+        let r: objc2_core_foundation::CGRect = msg_send![screen, visibleFrame];
+        Some((r.origin.x, r.origin.y, r.size.width, r.size.height))
+    }
+
+    /// Moves and resizes the window holding `ns_view` in one step (a resize from the top or left edge has to move
+    /// it too, and two steps would show the far edge jumping). Same space as [`window_frame`].
+    ///
+    /// # Safety
+    /// As for [`window_frame`].
+    pub unsafe fn set_window_frame(ns_view: *mut c_void, frame: (f64, f64, f64, f64)) {
+        use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+        if let Some(window) = window_of(ns_view) {
+            let r = CGRect::new(CGPoint::new(frame.0, frame.1), CGSize::new(frame.2, frame.3));
+            // SAFETY: `window` is a live NSWindow; `-setFrame:display:` takes an NSRect and a BOOL.
+            let _: () = msg_send![window, setFrame: r, display: Bool::YES];
+        }
     }
 
     /// The text of an NSString.

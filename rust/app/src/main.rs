@@ -46,6 +46,7 @@ mod scene;
 mod fullpal;
 mod palette;
 mod resources;
+mod rim;
 
 use driftwave_audio::{Engine, EngineConfig, Event, PlayState};
 use driftwave_core::radio_browser::USER_AGENT;
@@ -188,12 +189,12 @@ impl Slot {
     }
 }
 
-/// A drag of Classic's resize grip where the OS can't take it (macOS): where the pointer was on screen (points, y up)
-/// and the window's logical size when it was pressed.
+/// A change to the window's size the clock has worked out, applied once the app is no longer borrowed (see
+/// `App::size_window`): a new size (the top left stays put), or on macOS a whole new frame (rim.rs).
 #[derive(Clone, Copy)]
-struct Grip {
-    from: (f64, f64),
-    size: (f32, f32),
+enum Reshape {
+    Size(f32, f32),
+    Frame(rim::Frame),
 }
 
 struct App {
@@ -214,12 +215,15 @@ struct App {
     mini_dt: f32,
     /// The station list's height in units, kept while it's hidden.
     list_units: f32,
-    /// macOS: Classic's grip being dragged (see `follow_grip`).
-    grip: Option<Grip>,
-    /// Set while the clock ticks: the window's new size waits in `pending_size` for the clock's timer to apply once
-    /// the app is no longer borrowed (see `size_window`).
+    /// macOS: Classic being resized from an edge or corner (see `follow_grip`).
+    grip: Option<rim::Grip>,
+    /// Set while the clock ticks: the window's new size waits in `pending` for the clock's timer to apply once the
+    /// app is no longer borrowed (see `size_window`).
     in_tick: bool,
-    pending_size: Option<(f32, f32)>,
+    pending: Option<Reshape>,
+    /// The tallest Classic may be on the screen it's on, and when that was last read (see `max_window_height`).
+    screen_max: Option<f32>,
+    screen_read: Option<Instant>,
     /// Your own music: the library, its playlists, and the file playing (media.rs).
     media: media::MediaState,
     /// With DRIFTWAVE_LOG: milliseconds in the mini and big visualizers and in handing their pictures over.
@@ -666,22 +670,27 @@ impl App {
         units * u
     }
 
-    /// Classic's grip on macOS: the window's size is the size it had when pressed plus how far the pointer has gone
-    /// since, read from the system. Each step stands alone, so the window can't run ahead of the pointer (adding up
-    /// the travel past a grip that moves with the corner did, until the pointer was left outside the window), and
-    /// once the button is up the drag ends even if the window never heard the release. Slint then still holds the
-    /// grip pressed, which would turn every later mouse move into a resize and swallow clicks: it's let go.
+    /// Classic's resize on macOS, from any edge or corner: the window's frame is the frame it had when pressed,
+    /// changed by how far the pointer has gone since, read from the system (rim.rs). Each step stands alone, so the
+    /// window can't run ahead of the pointer (adding up the travel past a grip that moves with the corner did, until
+    /// the pointer was left outside the window), and once the button is up the drag ends even if the window never
+    /// heard the release. Slint then still holds the grip pressed, which would turn every later mouse move into a
+    /// resize and swallow clicks: it's let go.
     fn follow_grip(&mut self, ui: &MainWindow) {
-        let Some(grip) = self.grip else { return };
+        let Some(mut grip) = self.grip else { return };
         match driftwave_platform::system::pointer() {
             Some((at, true)) => {
-                let size = self.window_size(ui);
-                // Width scales the whole window (220–1100 as in the .slint); height goes to the list, and the
-                // tick's fit_window keeps it within what the panels need. Screen y goes up, so down is smaller.
-                let width = (grip.size.0 + (at.0 - grip.from.0) as f32).clamp(220.0, 1100.0);
-                let height = (grip.size.1 - (at.1 - grip.from.1) as f32).max(1.0);
-                if (width - size.width).abs() >= 0.5 || (height - size.height).abs() >= 0.5 {
-                    self.size_window(ui, width, height);
+                if let Some(actual) = window_frame(ui) {
+                    grip.learn(actual);
+                    self.grip = Some(grip);
+                }
+                let max = self.max_window_height(ui);
+                let frame = rim::resized_frame(&grip, (at.0 - grip.from.0, at.1 - grip.from.1), classic_units(ui), max);
+                if rim::differs(frame, grip.last) {
+                    if let Some(g) = &mut self.grip {
+                        g.last = frame;
+                    }
+                    self.frame_window(ui, frame);
                 }
             }
             _ => {
@@ -695,35 +704,61 @@ impl App {
     }
 
     /// Keeps the window's height right for the panels shown: the player and visualizer are fixed, the list takes
-    /// what the person gave it (and keeps it while hidden).
+    /// what the person gave it (and keeps it while hidden). Never taller than the screen: a window whose bottom is
+    /// out of reach can't be shrunk from there.
     fn fit_window(&mut self, ui: &MainWindow, panels_changed: bool) {
         let size = self.window_size(ui);
         let u = size.width / 275.0;
-        let fixed = ui.get_fixed_h();
-        let want = if ui.get_show_list() && !ui.get_shaded() {
-            if panels_changed {
-                fixed + self.list_units * u
-            } else {
-                let list = size.height - fixed;
-                if list < ui.get_min_list_h() - 0.5 {
-                    fixed + ui.get_min_list_h()
+        // In units, so they hold for a size the clock has given the window and not yet applied.
+        let units = classic_units(ui);
+        let fixed = units.fixed * u;
+        let want = match units.min_list {
+            Some(min) => {
+                let min_list = min * u;
+                let want = if panels_changed {
+                    fixed + self.list_units * u
                 } else {
-                    self.list_units = list / u;
-                    size.height
+                    let list = size.height - fixed;
+                    if list < min_list - 0.5 {
+                        fixed + min_list
+                    } else {
+                        self.list_units = list / u;
+                        size.height
+                    }
+                };
+                match self.max_window_height(ui) {
+                    Some(max) => want.min(max.max(fixed + min_list)),
+                    None => want,
                 }
             }
-        } else {
-            fixed
+            None => fixed,
         };
         if (want - size.height).abs() > 0.5 {
             self.size_window(ui, size.width, want);
         }
     }
 
+    /// The tallest Classic may be: the usable height of the screen it's on (on macOS, without the menu bar and the
+    /// Dock; elsewhere most of the screen, leaving room for a taskbar), read at most once a second.
+    fn max_window_height(&mut self, ui: &MainWindow) -> Option<f32> {
+        if self.screen_read.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.screen_read = Some(Instant::now());
+            self.screen_max = screen_area(ui).map(|area| area.3 as f32).or_else(|| {
+                ui.window()
+                    .with_winit_window(|w: &winit::window::Window| {
+                        w.current_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor()).height as f32 * 0.92)
+                    })
+                    .flatten()
+            });
+        }
+        self.screen_max
+    }
+
     /// The window's size, or the size the clock has just given it and not yet applied.
     fn window_size(&self, ui: &MainWindow) -> slint::LogicalSize {
-        match self.pending_size {
-            Some((width, height)) => slint::LogicalSize::new(width, height),
+        match self.pending {
+            Some(Reshape::Size(width, height)) => slint::LogicalSize::new(width, height),
+            Some(Reshape::Frame((_, _, width, height))) => slint::LogicalSize::new(width as f32, height as f32),
             None => ui.window().size().to_logical(ui.window().scale_factor()),
         }
     }
@@ -735,9 +770,22 @@ impl App {
     /// AppKit notification, which aborts the program.
     fn size_window(&mut self, ui: &MainWindow, width: f32, height: f32) {
         if self.in_tick {
-            self.pending_size = Some((width, height));
+            self.pending = Some(match self.pending {
+                // A frame from the rim already waiting: keep its top where it is.
+                Some(Reshape::Frame((x, y, _, h))) => Reshape::Frame((x, y + h - height as f64, width as f64, height as f64)),
+                _ => Reshape::Size(width, height),
+            });
         } else {
             ui.window().set_size(slint::LogicalSize::new(width, height));
+        }
+    }
+
+    /// Moves and resizes the window in one step (macOS), on the same terms as `size_window`.
+    fn frame_window(&mut self, ui: &MainWindow, frame: rim::Frame) {
+        if self.in_tick {
+            self.pending = Some(Reshape::Frame(frame));
+        } else {
+            apply_frame(ui, frame);
         }
     }
 
@@ -1011,6 +1059,45 @@ impl App {
     }
 }
 
+/// Classic's panels and its list's minimum in units (a 275th of the width), from the layout as it is now.
+fn classic_units(ui: &MainWindow) -> rim::Units {
+    let u = (ui.window().size().to_logical(ui.window().scale_factor()).width / 275.0).max(0.01);
+    let list = ui.get_show_list() && !ui.get_shaded();
+    rim::Units { fixed: ui.get_fixed_h() / u, min_list: list.then(|| ui.get_min_list_h() / u) }
+}
+
+/// The window's content view on macOS, for the frame helpers in `driftwave_platform::system`.
+fn ns_view(ui: &MainWindow) -> Option<*mut std::ffi::c_void> {
+    ui.window()
+        .with_winit_window(|w: &winit::window::Window| {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match w.window_handle().ok()?.as_raw() {
+                RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr()),
+                _ => None,
+            }
+        })
+        .flatten()
+}
+
+fn apply_frame(ui: &MainWindow, frame: rim::Frame) {
+    if let Some(view) = ns_view(ui) {
+        // SAFETY: the content view of our own live window, on the main thread (Slint's callbacks and timers run there).
+        unsafe { driftwave_platform::system::set_window_frame(view, frame) };
+    }
+}
+
+/// The window's frame on macOS (rim.rs's space).
+fn window_frame(ui: &MainWindow) -> Option<rim::Frame> {
+    // SAFETY: as in `apply_frame`.
+    ns_view(ui).and_then(|view| unsafe { driftwave_platform::system::window_frame(view) })
+}
+
+/// The part of the window's screen that windows may use, on macOS (rim.rs's space).
+fn screen_area(ui: &MainWindow) -> Option<rim::Frame> {
+    // SAFETY: as in `apply_frame`.
+    ns_view(ui).and_then(|view| unsafe { driftwave_platform::system::screen_area(view) })
+}
+
 /// The large size: half as big again, or as much as fits on the screen.
 fn large_width(ui: &MainWindow, fixed_units: f32) -> f32 {
     let screen = ui
@@ -1229,7 +1316,9 @@ fn main() -> Result<(), slint::PlatformError> {
         list_units,
         grip: None,
         in_tick: false,
-        pending_size: None,
+        pending: None,
+        screen_max: None,
+        screen_read: None,
         media,
         profile: [0.0; 4],
         profile_since: Instant::now(),
@@ -1431,24 +1520,6 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.window().with_winit_window(|w: &winit::window::Window| {
                 let _ = w.drag_window();
             });
-        }
-    });
-    let (a, weak) = (app.clone(), ui.as_weak());
-    ui.on_resize(move || {
-        if let Some(ui) = weak.upgrade() {
-            // The OS's own resize from the corner (smooth, and snaps like any window).
-            let supported = ui
-                .window()
-                .with_winit_window(|w: &winit::window::Window| w.drag_resize_window(winit::window::ResizeDirection::SouthEast).is_ok())
-                .unwrap_or(false);
-            // winit can't hand a corner resize to macOS: the grip does it from the pointer instead (follow_grip).
-            ui.set_manual_resize(!supported);
-            if !supported {
-                let size = ui.window().size().to_logical(ui.window().scale_factor());
-                a.borrow_mut().grip = driftwave_platform::system::pointer()
-                    .filter(|&(_, down)| down)
-                    .map(|(from, _)| Grip { from, size: (size.width, size.height) });
-            }
         }
     });
     let (a, weak) = (app.clone(), ui.as_weak());
@@ -1743,20 +1814,33 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let weak = ui.as_weak();
+    let a = app.clone();
     ui.on_resize_edge(move |edge| {
-        if let Some(ui) = weak.upgrade() {
-            use winit::window::ResizeDirection as D;
-            let dir = match edge.as_str() {
-                "e" => D::East,
-                "w" => D::West,
-                "s" => D::South,
-                _ => D::SouthEast,
-            };
-            ui.window().with_winit_window(|w: &winit::window::Window| {
-                if let Err(e) = w.drag_resize_window(dir) {
-                    log(&format!("resize: {e}"));
-                }
-            });
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(mut e) = rim::Edge::parse(&edge) else { return };
+        let classic = ui.get_layout() == "classic";
+        // Classic's height follows its panels: with the list hidden or the player shaded, only the width changes.
+        if classic && !(ui.get_show_list() && !ui.get_shaded()) {
+            let Some(sideways) = e.sideways() else { return };
+            e = sideways;
+        }
+        // The system's own resize: smooth, and it snaps like any window's. macOS can't take one from winit.
+        let taken = ui.window().with_winit_window(|w: &winit::window::Window| w.drag_resize_window(e.direction()));
+        let supported = matches!(taken, Some(Ok(())));
+        if !classic {
+            if let Some(Err(err)) = taken {
+                log(&format!("resize: {err}"));
+            }
+            return;
+        }
+        // Classic on macOS: the window follows the pointer instead (follow_grip).
+        ui.set_manual_resize(!supported);
+        if !supported {
+            let Ok(mut app) = a.try_borrow_mut() else { return };
+            let pressed = driftwave_platform::system::pointer().filter(|&(_, down)| down);
+            let frame = window_frame(&ui);
+            let area = screen_area(&ui);
+            app.grip = pressed.zip(frame).map(|((from, _), frame)| rim::Grip { from, frame, edge: e, area, last: frame });
         }
     });
     let a = app.clone();
@@ -1821,11 +1905,14 @@ fn main() -> Result<(), slint::PlatformError> {
             app.in_tick = true;
             app.tick();
             app.in_tick = false;
-            app.pending_size.take()
+            app.pending.take()
         };
         // The window's new size, with the app let go (see App::size_window).
-        if let (Some((width, height)), Some(ui)) = (resize, weak.upgrade()) {
-            ui.window().set_size(slint::LogicalSize::new(width, height));
+        if let (Some(resize), Some(ui)) = (resize, weak.upgrade()) {
+            match resize {
+                Reshape::Size(width, height) => ui.window().set_size(slint::LogicalSize::new(width, height)),
+                Reshape::Frame(frame) => apply_frame(&ui, frame),
+            }
         }
     });
 

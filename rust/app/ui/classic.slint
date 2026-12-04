@@ -334,6 +334,43 @@ component Logo inherits Rectangle {
     }
 }
 
+// One strip of the window's rim: pressed, it starts a resize from its edge or corner.
+component RimZone inherits TouchArea {
+    in property <string> dir;
+    callback start(string);
+    callback follow();
+    pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.start(root.dir); } }
+    moved => { if (self.pressed) { root.follow(); } }
+}
+
+// Resizing from every edge and corner (the grip in the bottom-right corner is one more). Thin strips along the rim,
+// clear of the title bars' buttons, which sit 3 units in; a corner is the last few units of the two edges it joins.
+component Rim inherits Rectangle {
+    in property <length> u;
+    callback start(string);
+    callback follow();
+    out property <bool> held: n.pressed || s.pressed || w.pressed || e.pressed || nw1.pressed || nw2.pressed
+        || ne1.pressed || ne2.pressed || sw1.pressed || sw2.pressed || se1.pressed || se2.pressed;
+    property <length> t: max(3px, 2 * root.u);
+    property <length> c: min(max(12px, 8 * root.u), root.height / 2);
+    n := RimZone { dir: "n"; mouse-cursor: ns-resize; x: c; y: 0; width: max(0px, root.width - 2 * c); height: t;
+        start(d) => { root.start(d); } follow => { root.follow(); } }
+    s := RimZone { dir: "s"; mouse-cursor: ns-resize; x: c; y: root.height - t; width: max(0px, root.width - 2 * c); height: t;
+        start(d) => { root.start(d); } follow => { root.follow(); } }
+    w := RimZone { dir: "w"; mouse-cursor: ew-resize; x: 0; y: c; width: t; height: max(0px, root.height - 2 * c);
+        start(d) => { root.start(d); } follow => { root.follow(); } }
+    e := RimZone { dir: "e"; mouse-cursor: ew-resize; x: root.width - t; y: c; width: t; height: max(0px, root.height - 2 * c);
+        start(d) => { root.start(d); } follow => { root.follow(); } }
+    nw1 := RimZone { dir: "nw"; mouse-cursor: nwse-resize; x: 0; y: 0; width: c; height: t; start(d) => { root.start(d); } follow => { root.follow(); } }
+    nw2 := RimZone { dir: "nw"; mouse-cursor: nwse-resize; x: 0; y: 0; width: t; height: c; start(d) => { root.start(d); } follow => { root.follow(); } }
+    ne1 := RimZone { dir: "ne"; mouse-cursor: nesw-resize; x: root.width - c; y: 0; width: c; height: t; start(d) => { root.start(d); } follow => { root.follow(); } }
+    ne2 := RimZone { dir: "ne"; mouse-cursor: nesw-resize; x: root.width - t; y: 0; width: t; height: c; start(d) => { root.start(d); } follow => { root.follow(); } }
+    sw1 := RimZone { dir: "sw"; mouse-cursor: nesw-resize; x: 0; y: root.height - t; width: c; height: t; start(d) => { root.start(d); } follow => { root.follow(); } }
+    sw2 := RimZone { dir: "sw"; mouse-cursor: nesw-resize; x: 0; y: root.height - c; width: t; height: c; start(d) => { root.start(d); } follow => { root.follow(); } }
+    se1 := RimZone { dir: "se"; mouse-cursor: nwse-resize; x: root.width - c; y: root.height - t; width: c; height: t; start(d) => { root.start(d); } follow => { root.follow(); } }
+    se2 := RimZone { dir: "se"; mouse-cursor: nwse-resize; x: root.width - t; y: root.height - c; width: t; height: c; start(d) => { root.start(d); } follow => { root.follow(); } }
+}
+
 // The Classic layout, as a view inside the app's one window (app.slint swaps it with the Full layout).
 export component ClassicView inherits Rectangle {
     background: Pal.face.darker(20%);
@@ -394,12 +431,13 @@ export component ClassicView inherits Rectangle {
     property <length> list-row: 8.5 * u * Pal.text-list;
 
     callback drag();
-    callback resize();
+    // A resize from an edge or corner: "n", "ne", "e", "se", "s", "sw", "w" or "nw".
+    callback resize-edge(string);
     // Where the OS can't resize from the corner (winit on macOS): the grip resizes by the mouse's travel.
     in property <bool> manual-resize;
     callback resize-by(length, length);
     // Whether the grip is held, as Slint believes: the app clears it if the button came up where Slint never heard.
-    out property <bool> grip-held: grip.pressed;
+    out property <bool> grip-held: grip.pressed || rim.held;
     callback minimize();
     callback quit();
     callback play();
@@ -766,10 +804,18 @@ export component ClassicView inherits Rectangle {
         }
         grip := TouchArea {
             mouse-cursor: nwse-resize;
-            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.resize(); } }
+            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.resize-edge("se"); } }
             // The grip moves with the corner, so the travel since the press is always the next step.
             moved => { if (root.manual-resize && self.pressed) { root.resize-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
         }
+    }
+
+    // Every other edge and corner. (The window can be taller than the screen; then the top is the way to shrink it.)
+    rim := Rim {
+        x: 0; y: 0; width: root.width; height: root.height; u: u;
+        start(d) => { root.resize-edge(d); }
+        // Where the system can't take the drag (macOS), each move is a step of it.
+        follow => { if (root.manual-resize) { root.resize-by(0, 0); } }
     }
 
     // ───────────────────────── Options ─────────────────────────
