@@ -1,7 +1,7 @@
-//! Song titles from an Ogg Vorbis or Opus stream's comment headers. Icecast sends a new chained stream, with new
+//! Song titles from an Ogg Vorbis, Opus or FLAC stream's comment headers. Icecast sends a new chained stream, with new
 //! headers, when the song changes. Port of `ShortwaveCore/Ogg.cs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn le32(b: &[u8], at: usize) -> Option<u32> {
     b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
@@ -14,6 +14,8 @@ pub struct OggCommentReader {
     partial: HashMap<u32, Vec<u8>>,
     /// Sample rate and pre-skip per logical stream.
     streams: HashMap<u32, (u32, i64)>,
+    /// Logical streams that are FLAC (their header packets are FLAC metadata blocks).
+    flac: HashSet<u32>,
     /// Audio in chained streams that already ended.
     finished_seconds: f64,
     current_seconds: f64,
@@ -66,6 +68,7 @@ impl OggCommentReader {
                 self.current_seconds = 0.0;
                 self.partial.remove(&serial);
                 self.streams.remove(&serial);
+                self.flac.remove(&serial);
             }
             if kind & 0x01 == 0 {
                 self.partial.remove(&serial); // not a continuation: drop stale data
@@ -115,6 +118,18 @@ impl OggCommentReader {
         }
         if s.len() >= 8 && &s[..8] == b"OpusTags" {
             return title(&parse_comments(&s[8..]));
+        }
+        // Ogg FLAC: 0x7F "FLAC", version, header count, "fLaC", then STREAMINFO (its rate: 20 bits from byte 10).
+        if s.len() >= 30 && s[0] == 0x7F && &s[1..5] == b"FLAC" && &s[9..13] == b"fLaC" {
+            let i = &s[17..];
+            let rate = ((i[10] as u32) << 12) | ((i[11] as u32) << 4) | ((i[12] as u32) >> 4);
+            self.streams.insert(serial, (rate, 0));
+            self.flac.insert(serial);
+            return None;
+        }
+        // Its other header packets are metadata blocks; type 4 is the Vorbis comment (no framing bit).
+        if self.flac.contains(&serial) && s.len() >= 4 && s[0] & 0x7F == 4 {
+            return title(&parse_comments(&s[4..]));
         }
         None
     }
@@ -220,6 +235,54 @@ mod tests {
             assert!(titles[0].1.abs() < 1e-3);
             assert_eq!(titles[1].0, "Only Title");
             assert!((titles[1].1 - 10.0).abs() < 1e-3);
+        }
+    }
+
+    fn flac_id(rate: u32) -> Vec<u8> {
+        let mut b = vec![0x7F];
+        b.extend(b"FLAC");
+        b.extend([1, 0, 0, 1]);
+        b.extend(b"fLaC");
+        b.extend([0x00, 0, 0, 34]); // STREAMINFO, 34 bytes
+        let mut info = vec![0u8; 34];
+        info[10] = (rate >> 12) as u8;
+        info[11] = (rate >> 4) as u8;
+        info[12] = ((rate & 0xF) << 4) as u8 | (1 << 1); // stereo
+        b.extend(info);
+        b
+    }
+
+    fn flac_comments(kv: &[&str]) -> Vec<u8> {
+        let mut body = 4u32.to_le_bytes().to_vec();
+        body.extend(b"test");
+        body.extend((kv.len() as u32).to_le_bytes());
+        for s in kv {
+            body.extend((s.len() as u32).to_le_bytes());
+            body.extend(s.as_bytes());
+        }
+        let mut b = vec![0x84]; // last block, VORBIS_COMMENT
+        b.extend(&(body.len() as u32).to_be_bytes()[1..]);
+        b.extend(body);
+        b
+    }
+
+    #[test]
+    fn reads_chained_ogg_flac_titles() {
+        let stream = [
+            page(7, 2, 0, 0, &[flac_id(48000)]),
+            page(7, 0, 0, 1, &[flac_comments(&["ARTIST=Lossless Band", "TITLE=First"])]),
+            // An audio frame that happens to start like a comment block must not be read as one.
+            page(7, 0, 480000, 2, &[vec![0xFF, 0xF8, 0x69, 0x08], vec![0x04, 0, 0, 1, 9]]),
+            page(8, 2, 0, 0, &[flac_id(44100)]),
+            page(8, 0, 0, 1, &[flac_comments(&["TITLE=Second"])]),
+        ]
+        .concat();
+        for chunk in [1, 13, 100_000] {
+            let mut r = OggCommentReader::new();
+            let titles: Vec<(String, f64)> = stream.chunks(chunk).flat_map(|c| r.feed(c)).collect();
+            let names: Vec<&str> = titles.iter().map(|t| t.0.as_str()).collect();
+            assert_eq!(names, ["Lossless Band - First", "Second"], "chunk {chunk}");
+            assert!((titles[1].1 - 10.0).abs() < 1e-3, "the second starts after 10 s of 48 kHz audio");
         }
     }
 

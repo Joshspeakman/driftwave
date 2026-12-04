@@ -366,8 +366,15 @@ struct Stream {
 /// What a connection carries.
 enum Kind {
     Frames(RecordableFormat),
-    Ogg,
+    /// A container symphonia reads: Ogg (Vorbis, FLAC) or native FLAC.
+    Pipe(Container),
     Hls,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Container {
+    Ogg,
+    Flac,
 }
 
 /// Decodes whole frames to the output, converting rate and channels.
@@ -516,7 +523,7 @@ impl Stream {
         let mut recorder: Option<SegmentRecorder> = None;
         let mut attempts = 0u32;
         let mut sink: Option<Sink> = None;
-        let mut ogg: Option<OggPipe> = None;
+        let mut pipe: Option<ContainerPipe> = None;
         loop {
             if self.stopped() {
                 return Ok(());
@@ -555,6 +562,10 @@ impl Stream {
                 Kind::Frames(f) => Some(f),
                 _ => None,
             };
+            let container = match kind {
+                Kind::Pipe(c) => Some(c),
+                _ => None,
+            };
             let titles = conn.meta_int.is_some();
             self.icy_br = conn.bitrate;
             if conn.bitrate.is_some() {
@@ -562,7 +573,8 @@ impl Stream {
             }
             let kind_name = match &kind {
                 Kind::Frames(_) => sink.as_ref().map(|s| s.decoder.name()).unwrap_or_else(|| decode::for_format(format.unwrap()).name()).to_string(),
-                Kind::Ogg => "symphonia-ogg".to_string(),
+                Kind::Pipe(Container::Ogg) => "symphonia-ogg".to_string(),
+                Kind::Pipe(Container::Flac) => "symphonia-flac".to_string(),
                 Kind::Hls => "hls".to_string(),
             };
             self.send(Event::Connected { titles, format, kind: kind_name });
@@ -579,13 +591,21 @@ impl Stream {
                         s.reset();
                     }
                 }
-                Kind::Ogg => {
-                    if ogg.is_none() {
-                        ogg = Some(OggPipe::start(self.output.clone(), self.timeline.clone(), self.stop.clone()));
+                Kind::Pipe(c) => {
+                    // A new connection starts the container again (its headers come first), so it gets a new
+                    // reader. The old one plays out what it was given before this one starts.
+                    if let Some(old) = pipe.take() {
+                        old.finish();
                     }
+                    pipe = Some(ContainerPipe::start(c, self.output.clone(), self.timeline.clone(), self.stop.clone()));
                 }
                 Kind::Hls => unreachable!(),
             }
+            // A container stream without a stated bitrate (FLAC usually): measured from what arrives.
+            // Bytes per second of audio decoded, not per second of clock: a burst, or a file sent as fast as the network
+            // goes, would read as a huge bitrate.
+            let pushed_secs = |t: &Timeline, rate: u32| t.pushed.load(Ordering::Relaxed) as f64 / rate as f64;
+            let mut measured = (container.is_some() && self.icy_br.is_none()).then(|| (Instant::now(), 0usize, pushed_secs(&self.timeline, self.output.rate)));
             let mut comments = OggCommentReader::new();
             let mut good_bytes = 0usize;
             let mut buf = vec![0u8; 16384];
@@ -604,6 +624,16 @@ impl Stream {
                     }
                 };
                 good_bytes += data.len();
+                if let Some((since, bytes, audio_at)) = measured.as_mut() {
+                    *bytes += data.len();
+                    let audio = pushed_secs(&self.timeline, self.output.rate) - *audio_at;
+                    if since.elapsed().as_secs_f64() >= 3.0 && audio >= 2.0 {
+                        *self.timeline.kbps.lock().unwrap() = Some((*bytes as f64 * 8.0 / 1000.0 / audio).round() as u32);
+                        *since = Instant::now();
+                        *bytes = 0;
+                        *audio_at += audio;
+                    }
+                }
                 if good_bytes > 256 * 1024 {
                     attempts = 0; // this connection worked
                 }
@@ -619,9 +649,11 @@ impl Stream {
                                 let ev = r.handle_audio(&a);
                                 self.recorder_events(ev);
                             }
-                            if let Some(o) = ogg.as_ref() {
-                                for (title, _) in comments.feed(&a) {
-                                    self.mark_title(&title);
+                            if let Some(o) = pipe.as_ref() {
+                                if container == Some(Container::Ogg) {
+                                    for (title, _) in comments.feed(&a) {
+                                        self.mark_title(&title);
+                                    }
                                 }
                                 o.feed(a);
                             } else if let (Some(sp), Some(sk)) = (splitter.as_mut(), sink.as_mut()) {
@@ -643,7 +675,7 @@ impl Stream {
                         }
                     }
                 }
-                if let Some(m) = failure {
+                if let Some(m) = failure.or_else(|| pipe.as_ref().and_then(|p| p.failure())) {
                     break Err(m);
                 }
             };
@@ -733,8 +765,12 @@ fn kind_of(ct: Option<&str>) -> Option<Kind> {
         return Some(Kind::Frames(f));
     }
     let ct = ct.unwrap_or("").to_ascii_lowercase();
+    // Ogg first: "audio/ogg; codecs=flac" is FLAC in Ogg.
     if ct.contains("ogg") || ct.contains("vorbis") {
-        return Some(Kind::Ogg);
+        return Some(Kind::Pipe(Container::Ogg));
+    }
+    if ct.contains("flac") {
+        return Some(Kind::Pipe(Container::Flac));
     }
     if is_hls_type(Some(&ct)) {
         return Some(Kind::Hls);
@@ -744,7 +780,10 @@ fn kind_of(ct: Option<&str>) -> Option<Kind> {
 
 fn sniff(b: &[u8]) -> Option<Kind> {
     if b.starts_with(b"OggS") {
-        return Some(Kind::Ogg);
+        return Some(Kind::Pipe(Container::Ogg));
+    }
+    if b.starts_with(b"fLaC") {
+        return Some(Kind::Pipe(Container::Flac));
     }
     if b.starts_with(b"ID3") {
         return Some(Kind::Frames(RecordableFormat::Mp3));
@@ -762,10 +801,17 @@ fn sniff(b: &[u8]) -> Option<Kind> {
     None
 }
 
-// MARK: Ogg (Vorbis) through symphonia's demuxer, fed through a pipe
+// MARK: Ogg (Vorbis, FLAC) and native FLAC through symphonia's readers, fed through a pipe
 
-struct OggPipe {
-    tx: Sender<Vec<u8>>,
+/// The bytes of one connection go to a reader on its own thread, which decodes each track with the decoder its
+/// codec needs (chained Ogg streams can change codec, rate or channels).
+struct ContainerPipe {
+    /// Bounded: when the decoder waits (the output is full), feeding waits too, and so does the socket. A station
+    /// that sends faster than it plays (a file behind a stream link) mustn't pile up in memory.
+    tx: Option<mpsc::SyncSender<Vec<u8>>>,
+    thread: Option<JoinHandle<()>>,
+    /// Set when the stream can't be played (a codec Driftwave has no decoder for, a container it can't read).
+    failure: Arc<Mutex<Option<String>>>,
 }
 
 struct PipeReader {
@@ -793,54 +839,129 @@ impl Read for PipeReader {
     }
 }
 
-impl OggPipe {
-    fn start(output: Arc<OutputShared>, timeline: Arc<Timeline>, stop: Arc<AtomicBool>) -> OggPipe {
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        thread::Builder::new()
-            .name("driftwave-ogg".into())
+impl ContainerPipe {
+    fn start(container: Container, output: Arc<OutputShared>, timeline: Arc<Timeline>, stop: Arc<AtomicBool>) -> ContainerPipe {
+        // 64 reads of at most 16 KB: 1 MB at most waits here.
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
+        let failure = Arc::new(Mutex::new(None));
+        let fail = failure.clone();
+        let thread = thread::Builder::new()
+            .name("driftwave-container".into())
             .spawn(move || {
-                use symphonia::core::codecs::audio::AudioDecoderOptions;
-                use symphonia::core::codecs::CodecParameters;
-                use symphonia::core::formats::{FormatOptions, FormatReader};
-                use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions, ReadOnlySource};
-                let reader = PipeReader { rx: Mutex::new(rx), cur: Vec::new(), pos: 0 };
-                let mss = MediaSourceStream::new(Box::new(ReadOnlySource::new(reader)), MediaSourceStreamOptions::default());
-                let mut resampler: Option<Resampler> = None;
-                let Ok(mut format) = symphonia::default::formats::OggReader::try_new(mss, FormatOptions::default()) else { return };
-                let mut decoder: Option<(u32, symphonia::default::codecs::VorbisDecoder)> = None;
-                while !stop.load(Ordering::Relaxed) {
-                    let packet = match format.next_packet() {
-                        Ok(Some(p)) => p,
-                        Ok(None) | Err(_) => break,
-                    };
-                    if decoder.as_ref().map(|d| d.0) != Some(packet.track_id) {
-                        let params = format.tracks().iter().find(|t| t.id == packet.track_id).and_then(|t| t.codec_params.clone());
-                        let Some(CodecParameters::Audio(p)) = params else { continue };
-                        match symphonia::default::codecs::VorbisDecoder::try_new(&p, &AudioDecoderOptions::default()) {
-                            Ok(d) => decoder = Some((packet.track_id, d)),
-                            Err(_) => continue,
-                        }
-                    }
-                    let (_, d) = decoder.as_mut().unwrap();
-                    use symphonia::core::codecs::audio::AudioDecoder;
-                    if d.decode(&packet).is_err() {
-                        continue;
-                    }
-                    let buf = d.last_decoded();
-                    if buf.frames() == 0 {
-                        continue;
-                    }
-                    let mut samples = Vec::new();
-                    buf.copy_to_vec_interleaved(&mut samples);
-                    let block = PcmBlock { rate: buf.spec().rate(), channels: buf.spec().channels().count() as u16, samples };
-                    s_push(output.clone(), timeline.clone(), stop.clone(), &mut resampler, &block);
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pipe_thread(container, rx, &output, &timeline, &stop)));
+                let message = match ran {
+                    Ok(Ok(())) => None,
+                    Ok(Err(m)) => Some(m),
+                    Err(_) => Some("This station's stream is damaged.".to_string()),
+                };
+                if message.is_some() {
+                    *fail.lock().unwrap() = message;
                 }
             })
-            .expect("ogg thread");
-        OggPipe { tx }
+            .expect("container thread");
+        ContainerPipe { tx: Some(tx), thread: Some(thread), failure }
     }
 
     fn feed(&self, data: Vec<u8>) {
-        let _ = self.tx.send(data);
+        if let Some(tx) = self.tx.as_ref() {
+            let _ = tx.send(data);
+        }
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.failure.lock().unwrap().clone()
+    }
+
+    /// No more data: the thread decodes what it has, then ends.
+    fn finish(mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn pipe_thread(container: Container, rx: Receiver<Vec<u8>>, output: &Arc<OutputShared>, timeline: &Arc<Timeline>, stop: &Arc<AtomicBool>) -> Result<(), String> {
+    use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+    use symphonia::core::codecs::CodecParameters;
+    use symphonia::core::formats::{FormatOptions, FormatReader};
+    use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions, ReadOnlySource};
+    let reader = PipeReader { rx: Mutex::new(rx), cur: Vec::new(), pos: 0 };
+    let mss = MediaSourceStream::new(Box::new(ReadOnlySource::new(reader)), MediaSourceStreamOptions::default());
+    let opened: Result<Box<dyn FormatReader>, _> = match container {
+        Container::Ogg => symphonia::default::formats::OggReader::try_new(mss, FormatOptions::default()).map(|r| Box::new(r) as Box<dyn FormatReader>),
+        Container::Flac => symphonia::default::formats::FlacReader::try_new(mss, FormatOptions::default()).map(|r| Box::new(r) as Box<dyn FormatReader>),
+    };
+    let mut format = match opened {
+        Ok(f) => f,
+        // The connection ended before the headers (a stop, a drop): nothing to say.
+        Err(_) if stop.load(Ordering::Relaxed) => return Ok(()),
+        Err(e) => return Err(format!("This station's stream couldn't be read ({e}).")),
+    };
+    let mut resampler: Option<Resampler> = None;
+    let mut decoder: Option<(u32, Box<dyn AudioDecoder>)> = None;
+    let mut errors = 0u32;
+    while !stop.load(Ordering::Relaxed) {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            // A chained stream begins (Icecast starts one at each song change): its tracks are new, so is its
+            // decoder. Reading carries on; until 2026-12 this ended the stream at the first song change.
+            Err(symphonia::core::errors::Error::ResetRequired) => {
+                decoder = None;
+                continue;
+            }
+            Ok(None) | Err(_) => break,
+        };
+        if decoder.as_ref().map(|d| d.0) != Some(packet.track_id) {
+            let params = format.tracks().iter().find(|t| t.id == packet.track_id).and_then(|t| t.codec_params.clone());
+            let Some(CodecParameters::Audio(p)) = params else { continue };
+            match symphonia::default::get_codecs().make_audio_decoder(&p, &AudioDecoderOptions::default()) {
+                Ok(d) => decoder = Some((packet.track_id, d)),
+                Err(_) => return Err(format!("This station sends {} audio, which Driftwave can't play.", crate::file::codec_name(&p))),
+            }
+        }
+        let (_, d) = decoder.as_mut().expect("made above");
+        if d.decode(&packet).is_err() {
+            errors += 1;
+            if errors > 200 {
+                return Err("This station's stream is damaged.".into());
+            }
+            continue;
+        }
+        errors = 0;
+        let buf = d.last_decoded();
+        if buf.frames() == 0 {
+            continue;
+        }
+        let mut samples = Vec::new();
+        buf.copy_to_vec_interleaved(&mut samples);
+        let block = PcmBlock { rate: buf.spec().rate(), channels: buf.spec().channels().count() as u16, samples };
+        s_push(output.clone(), timeline.clone(), stop.clone(), &mut resampler, &block);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(k: Option<Kind>) -> Option<Container> {
+        match k {
+            Some(Kind::Pipe(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn flac_streams_are_recognised() {
+        // What FLAC stations send (radio-browser survey, 2026-12): Ogg FLAC as application/ogg or audio/ogg,
+        // native FLAC as audio/flac.
+        assert_eq!(container(kind_of(Some("application/ogg"))), Some(Container::Ogg));
+        assert_eq!(container(kind_of(Some("audio/ogg; codecs=flac"))), Some(Container::Ogg));
+        assert_eq!(container(kind_of(Some("audio/flac"))), Some(Container::Flac));
+        assert_eq!(container(kind_of(Some("audio/x-flac"))), Some(Container::Flac));
+        assert_eq!(container(sniff(b"fLaC\x00\x00\x00\x22")), Some(Container::Flac));
+        assert_eq!(container(sniff(b"OggS\x00\x02")), Some(Container::Ogg));
+        assert!(matches!(kind_of(Some("audio/mpeg")), Some(Kind::Frames(RecordableFormat::Mp3))));
     }
 }

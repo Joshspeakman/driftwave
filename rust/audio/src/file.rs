@@ -83,7 +83,7 @@ fn open(path: &Path, visuals: bool) -> Result<Opened, String> {
 }
 
 /// The codec's name as a player shows it.
-fn codec_name(params: &AudioCodecParameters) -> String {
+pub(crate) fn codec_name(params: &AudioCodecParameters) -> String {
     match params.codec {
         c if c == CODEC_ID_MP3 => "MP3".into(),
         c if c == CODEC_ID_AAC => "AAC".into(),
