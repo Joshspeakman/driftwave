@@ -924,6 +924,7 @@ impl App {
         // The Full layout: the theme's scene (painted when needed; what moves only while in front).
         // Closed to the menu bar (hidden): nothing to draw at all.
         let shown = ui.window().is_visible() && !ui.window().is_minimized();
+        self.note_shown(shown);
         if !classic && shown {
             let focused = !self.args.flag("inactive")
                 && (self.args.flag("alwaysActive") || ui.window().with_winit_window(|w: &winit::window::Window| w.has_focus()).unwrap_or(true));

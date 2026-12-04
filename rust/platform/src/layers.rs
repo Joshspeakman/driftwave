@@ -36,7 +36,9 @@ impl SceneLayers {
         None
     }
     pub fn set_backdrop(&mut self, _rgba: &[u8], _w: usize, _h: usize) {}
-    pub fn set_motion(&mut self, _frame: Option<(&[u8], usize, usize)>) {}
+    pub fn set_motion(&mut self, _frame: Option<(&[u8], usize, usize)>) -> bool {
+        true
+    }
     pub fn set_rows(&mut self, _frame: Option<(&[u8], usize, usize)>, _rect: (f64, f64, f64, f64)) {}
     pub fn set_band(&mut self, _rect: Option<(f64, f64, f64, f64)>) {}
     pub fn set_front(&mut self, _frame: Option<(&[u8], usize, usize)>) {}
@@ -62,8 +64,7 @@ mod mac {
         motion: Retained<CALayer>,
         back_surface: Option<Surface>,
         /// Motion frames rotate through a few surfaces, so one isn't written while the window server shows it.
-        motion_surfaces: Vec<Surface>,
-        motion_current: Option<usize>,
+        motion_ring: Ring,
         /// Synthwave's rows (under the UI) and the scanline band (over it), and whether each is wanted.
         rows: Sheet,
         rows_on: bool,
@@ -77,42 +78,81 @@ mod mac {
     /// A layer whose picture changes: a few IOSurfaces in rotation, so one isn't written while shown.
     struct Sheet {
         layer: Retained<CALayer>,
+        ring: Ring,
+    }
+
+    /// Up to three surfaces a layer cycles through: one on screen, the others free to draw the next picture into.
+    #[derive(Default)]
+    struct Ring {
         surfaces: Vec<Surface>,
+        /// The one the layer shows.
         current: Option<usize>,
+        /// Pictures in a row that found every surface still busy.
+        busy: u32,
+    }
+
+    /// How many pictures in a row may find every surface busy before the ones off screen are let go (about two
+    /// seconds of motion): the window server can keep hold of surfaces a layer no longer shows, and waiting for them
+    /// would hold the picture still for good.
+    const STUCK: u32 = 48;
+
+    impl Ring {
+        /// A surface to draw the next `w`×`h` picture into: one that isn't on screen and that the window server
+        /// isn't still reading, else a new one (up to three). None when all are busy (skip this picture rather than
+        /// tear the one on screen), until they've been busy for `STUCK` pictures: then the ones off screen go.
+        fn pick(&mut self, w: usize, h: usize) -> Option<usize> {
+            // Pictures of another size are no use; the one on screen is found again by identity, not position.
+            let shown = self.current.and_then(|c| self.surfaces.get(c)).map(|s| s.surface);
+            self.surfaces.retain(|s| s.w == w && s.h == h);
+            self.current = shown.and_then(|p| self.surfaces.iter().position(|s| s.surface == p));
+            let free = self.surfaces.iter().enumerate().position(|(i, s)| Some(i) != self.current && !s.in_use());
+            let index = match free {
+                Some(i) => i,
+                None if self.surfaces.len() < 3 => {
+                    self.surfaces.push(Surface::new(w, h)?);
+                    self.surfaces.len() - 1
+                }
+                None => {
+                    self.busy += 1;
+                    if self.busy < STUCK {
+                        return None;
+                    }
+                    if let Some(c) = self.current {
+                        let on_screen = self.surfaces.swap_remove(c);
+                        self.surfaces.clear();
+                        self.surfaces.push(on_screen);
+                        self.current = Some(0);
+                    } else {
+                        self.surfaces.clear();
+                    }
+                    self.surfaces.push(Surface::new(w, h)?);
+                    self.surfaces.len() - 1
+                }
+            };
+            self.busy = 0;
+            Some(index)
+        }
     }
 
     impl Sheet {
         fn new() -> Sheet {
             let layer = CALayer::new();
             layer.setHidden(true);
-            Sheet { layer, surfaces: Vec::new(), current: None }
+            Sheet { layer, ring: Ring::default() }
         }
 
         /// Writes the picture into a free surface and shows it. False if every surface is still on screen.
         fn put(&mut self, rgba: &[u8], w: usize, h: usize) -> bool {
-            self.surfaces.retain(|s| s.w == w && s.h == h);
-            if self.current.is_some_and(|c| c >= self.surfaces.len()) {
-                self.current = None;
-            }
-            let current = self.current;
-            let free = self.surfaces.iter().enumerate().position(|(i, s)| Some(i) != current && !s.in_use());
-            let index = match free {
-                Some(i) => i,
-                None if self.surfaces.len() < 3 => {
-                    let Some(s) = Surface::new(w, h) else { return false };
-                    self.surfaces.push(s);
-                    self.surfaces.len() - 1
-                }
-                None => return false,
-            };
-            self.surfaces[index].write(rgba, w, h);
+            let Some(index) = self.ring.pick(w, h) else { return false };
+            let surface = &self.ring.surfaces[index];
+            surface.write(rgba, w, h);
             // SAFETY: an IOSurfaceRef is a valid object for `contents` (toll-free bridged to IOSurface).
             unsafe {
-                let object = &*(self.surfaces[index].surface as *const AnyObject);
+                let object = &*(surface.surface as *const AnyObject);
                 self.layer.setContents(Some(object));
                 let _: () = msg_send![&*self.layer, setContentsChanged];
             }
-            self.current = Some(index);
+            self.ring.current = Some(index);
             true
         }
     }
@@ -174,8 +214,7 @@ mod mac {
                 back,
                 motion,
                 back_surface: None,
-                motion_surfaces: Vec::new(),
-                motion_current: None,
+                motion_ring: Ring::default(),
                 rows,
                 rows_on: false,
                 band,
@@ -201,7 +240,9 @@ mod mac {
         }
 
         /// The moving layer, premultiplied RGBA at its own (smaller) size, or `None` to hide it.
-        pub fn set_motion(&mut self, frame: Option<(&[u8], usize, usize)>) {
+        /// The moving picture, premultiplied RGBA at the window's size, or `None` to hide it. False when the
+        /// picture couldn't go up (every surface still busy: see `Ring::pick`).
+        pub fn set_motion(&mut self, frame: Option<(&[u8], usize, usize)>) -> bool {
             let Some((rgba, w, h)) = frame else {
                 if !self.motion.isHidden() {
                     CATransaction::begin();
@@ -209,33 +250,19 @@ mod mac {
                     self.motion.setHidden(true);
                     CATransaction::commit();
                 }
-                return;
+                return true;
             };
-            self.motion_surfaces.retain(|s| s.w == w && s.h == h);
-            if self.motion_current.is_some_and(|c| c >= self.motion_surfaces.len()) {
-                self.motion_current = None;
-            }
-            let current = self.motion_current;
-            let free = self.motion_surfaces.iter().position(|s| !s.in_use()).filter(|&i| Some(i) != current);
-            let index = match free {
-                Some(i) => i,
-                None if self.motion_surfaces.len() < 3 => {
-                    let Some(s) = Surface::new(w, h) else { return };
-                    self.motion_surfaces.push(s);
-                    self.motion_surfaces.len() - 1
-                }
-                // All busy: skip this frame rather than tear one on screen.
-                None => return,
-            };
-            self.motion_surfaces[index].write(rgba, w, h);
-            self.show(&self.motion, &self.motion_surfaces[index]);
-            self.motion_current = Some(index);
+            let Some(index) = self.motion_ring.pick(w, h) else { return false };
+            self.motion_ring.surfaces[index].write(rgba, w, h);
+            self.show(&self.motion, &self.motion_ring.surfaces[index]);
+            self.motion_ring.current = Some(index);
             if self.visible && self.motion.isHidden() {
                 CATransaction::begin();
                 CATransaction::setDisableActions(true);
                 self.motion.setHidden(false);
                 CATransaction::commit();
             }
+            true
         }
 
         /// Synthwave's rows: premultiplied RGBA `w`×`h` px for the rectangle `rect` (x, y, width, height in
@@ -316,7 +343,7 @@ mod mac {
             CATransaction::begin();
             CATransaction::setDisableActions(true);
             self.back.setHidden(!on);
-            self.motion.setHidden(!on || self.motion_current.is_none());
+            self.motion.setHidden(!on || self.motion_ring.current.is_none());
             self.rows.layer.setHidden(!(on && self.rows_on));
             self.band.layer.setHidden(!(on && self.band_on));
             self.front.layer.setHidden(!(on && self.front_on));
@@ -432,6 +459,10 @@ mod mac {
             pub fn IOSurfaceGetBaseAddress(surface: IOSurfaceRef) -> *mut c_void;
             pub fn IOSurfaceGetBytesPerRow(surface: IOSurfaceRef) -> usize;
             pub fn IOSurfaceIsInUse(surface: IOSurfaceRef) -> u8;
+            #[cfg(test)]
+            pub fn IOSurfaceIncrementUseCount(surface: IOSurfaceRef);
+            #[cfg(test)]
+            pub fn IOSurfaceDecrementUseCount(surface: IOSurfaceRef);
             fn IOSurfaceSetValue(surface: IOSurfaceRef, key: CFStringRef, value: CFTypeRef);
         }
 
@@ -449,6 +480,8 @@ mod mac {
             ) -> CFTypeRef;
             fn CFNumberCreate(allocator: *const c_void, number_type: isize, value: *const c_void) -> CFTypeRef;
             pub fn CFRelease(cf: CFTypeRef);
+            #[cfg(test)]
+            pub fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
         }
 
         #[link(name = "CoreGraphics", kind = "framework")]
@@ -499,6 +532,78 @@ mod mac {
                 }
                 surface
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Marks a surface as the window server does while it reads it.
+        fn busy(s: &Surface) {
+            // SAFETY: a live surface; every increment is matched by `free`.
+            unsafe { ffi::IOSurfaceIncrementUseCount(s.surface) };
+        }
+        fn free(s: &Surface) {
+            // SAFETY: as in `busy`.
+            unsafe { ffi::IOSurfaceDecrementUseCount(s.surface) };
+        }
+
+        fn ring_of_three() -> Ring {
+            let surfaces = (0..3).map(|_| Surface::new(8, 8).expect("an IOSurface")).collect();
+            Ring { surfaces, current: None, busy: 0 }
+        }
+
+        #[test]
+        fn a_free_surface_is_found_past_the_one_on_screen() {
+            // On screen: the first, not being read; the second busy; the third free. The old search stopped at the
+            // first and skipped the picture.
+            let mut r = ring_of_three();
+            r.current = Some(0);
+            busy(&r.surfaces[1]);
+            assert_eq!(r.pick(8, 8), Some(2));
+            free(&r.surfaces[1]);
+        }
+
+        #[test]
+        fn surfaces_busy_too_long_are_let_go() {
+            let mut r = ring_of_three();
+            r.current = Some(2);
+            let on_screen = r.surfaces[2].surface;
+            busy(&r.surfaces[0]);
+            busy(&r.surfaces[1]);
+            let (held0, held1) = (r.surfaces[0].surface, r.surfaces[1].surface);
+            // SAFETY: kept alive past the ring letting go of them, so they can be released as the test ends.
+            unsafe {
+                ffi::CFRetain(held0);
+                ffi::CFRetain(held1);
+            }
+            for _ in 1..STUCK {
+                assert_eq!(r.pick(8, 8), None);
+            }
+            // Then: the busy ones go, the one on screen stays (still current), and a fresh one is drawn into.
+            let i = r.pick(8, 8).expect("a fresh surface");
+            assert_eq!(r.surfaces.len(), 2);
+            assert_eq!(r.current.map(|c| r.surfaces[c].surface), Some(on_screen));
+            assert_ne!(Some(i), r.current);
+            assert_eq!(r.busy, 0);
+            // SAFETY: the extra references taken above.
+            unsafe {
+                ffi::IOSurfaceDecrementUseCount(held0);
+                ffi::IOSurfaceDecrementUseCount(held1);
+                ffi::CFRelease(held0);
+                ffi::CFRelease(held1);
+            }
+        }
+
+        #[test]
+        fn the_surface_on_screen_is_followed_when_the_size_changes() {
+            let mut r = ring_of_three();
+            r.current = Some(1);
+            // A new size: the old surfaces go, nothing of the new size is on screen yet.
+            assert_eq!(r.pick(16, 16), Some(0));
+            assert_eq!(r.surfaces.len(), 1);
+            assert_eq!(r.current, None);
         }
     }
 }

@@ -43,6 +43,19 @@ struct Panels {
     control_text: Color,
 }
 
+/// With DRIFTWAVE_LOG: what last held the scene still, so a scene that stops moving says why.
+#[derive(Default)]
+struct Diag {
+    shown: Option<bool>,
+    focused: Option<bool>,
+    /// Since when the backdrop has been waiting for a size to settle.
+    waiting: Option<Instant>,
+    waiting_told: bool,
+    /// Motion pictures in a row that couldn't go up (macOS: every surface busy).
+    skipped: u32,
+    beat: Option<Instant>,
+}
+
 /// Watches what the app costs while a scene moves.
 #[derive(Default)]
 struct Valve {
@@ -122,6 +135,7 @@ pub struct Look {
     layers_settled: bool,
     native_on: bool,
     hide_layers: bool,
+    diag: Diag,
     /// What the rows and band layers last showed (phase and size; the band's top), to skip repeats.
     native_rows: Option<(u32, u32, u32)>,
     native_band: Option<i32>,
@@ -445,6 +459,7 @@ impl App {
         if self.look.native_on == on {
             return;
         }
+        log(if on { "scene layers: showing" } else { "scene layers: hiding" });
         self.look.native_on = on;
         self.look.native_rows = None;
         self.look.native_band = None;
@@ -458,6 +473,14 @@ impl App {
             }
         } else {
             self.look.hide_layers = true;
+        }
+    }
+
+    /// With DRIFTWAVE_LOG: the window showing or not (closed to the menu bar, minimised).
+    pub(crate) fn note_shown(&mut self, shown: bool) {
+        if self.look.diag.shown != Some(shown) {
+            self.look.diag.shown = Some(shown);
+            log(if shown { "scene: the window is showing" } else { "scene: the window is hidden or minimised" });
         }
     }
 
@@ -493,6 +516,17 @@ impl App {
         let (lw, lh) = (size.width as f32 / scale, size.height as f32 / scale);
         let t = (now - *self.look.started.get_or_insert(now)).as_secs_f64();
         let ambient = !self.look.still && !self.look.valve.tripped;
+        if self.look.diag.focused != Some(focused) {
+            self.look.diag.focused = Some(focused);
+            log(if focused { "scene: the window is in front (moving)" } else { "scene: the window is behind (holding still)" });
+        }
+        if self.look.diag.beat.is_none_or(|b| now - b >= Duration::from_secs(60)) {
+            self.look.diag.beat = Some(now);
+            log(&format!(
+                "scene state: front {focused}, still (Settings) {}, valve tripped {}, painted for {:?}, waiting for {:?}, layers {}, skipped {}",
+                self.look.still, self.look.valve.tripped, self.look.painted, self.look.pending.map(|p| p.0), self.look.native_on, self.look.diag.skipped
+            ));
+        }
 
         // The UI's moving parts: thin strips (or the spotlight), so only they redraw.
         if self.look.synth && focused && ambient {
@@ -557,6 +591,11 @@ impl App {
         let still = !ambient || !has_motion;
         let key = (size.width, size.height, still, player, title_end.round() as i32);
         if self.look.painted != Some(key) {
+            let since = *self.look.diag.waiting.get_or_insert(now);
+            if now - since > Duration::from_secs(2) && !self.look.diag.waiting_told {
+                self.look.diag.waiting_told = true;
+                log(&format!("scene: waiting {:.1} s for the size to settle (painted for {:?}, now {key:?})", (now - since).as_secs_f32(), self.look.painted));
+            }
             // A drag-resize sends many sizes: wait for it to rest (the old picture stretches meanwhile).
             match self.look.pending {
                 Some((k, since)) if k == key => {
@@ -580,6 +619,8 @@ impl App {
             self.look.painted = Some(key);
             self.look.pending = None;
         }
+        self.look.diag.waiting = None;
+        self.look.diag.waiting_told = false;
         if still || !focused {
             self.look.valve.since = None;
             return;
@@ -614,7 +655,19 @@ impl App {
         if self.look.native_on {
             // The GPU stretches and blends it: nothing in the UI is redrawn.
             if let Some(l) = self.look.native_layers.as_mut() {
-                l.set_motion(Some((&m.px, m.w, m.h)));
+                let shown = l.set_motion(Some((&m.px, m.w, m.h)));
+                let d = &mut self.look.diag;
+                if !shown {
+                    d.skipped += 1;
+                    if d.skipped == 24 {
+                        log("scene motion: 24 pictures in a row found every surface busy");
+                    }
+                } else if d.skipped > 0 {
+                    if d.skipped >= 24 {
+                        log(&format!("scene motion: showing again after {} skipped pictures", d.skipped));
+                    }
+                    d.skipped = 0;
+                }
             }
         } else {
             let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&m.px, m.w as u32, m.h as u32);
