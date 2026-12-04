@@ -1211,14 +1211,15 @@ fn main() -> Result<(), slint::PlatformError> {
     let _ = std::fs::create_dir_all(&paths.support);
     log(&format!("launch testRun={test} folder={}", paths.support.display()));
     let settings: Value = if test {
-        // Test runs start from nothing, plus the settings their flags give (scripts/recording-test).
+        // Test runs start from nothing, plus the settings their flags give (scripts/recording-test; -fullWidth and
+        // -fullHeight size the Full window).
         let mut s = json!({});
         for k in ["recordingMode", "trackDirectory"] {
             if let Some(v) = args.get(k) {
                 s[k] = json!(v);
             }
         }
-        for k in ["recordingMinimumDuration", "recordingMaximumDuration", "pastTracksCount"] {
+        for k in ["recordingMinimumDuration", "recordingMaximumDuration", "pastTracksCount", "fullWidth", "fullHeight"] {
             if let Some(v) = args.num(k) {
                 s[k] = json!(v as i64);
             }
