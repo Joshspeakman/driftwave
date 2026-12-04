@@ -100,6 +100,8 @@ fn the_rule_is_cheap() {
     }
     let copy = t2.elapsed().as_secs_f64() * 1000.0 / runs as f64;
     println!("the rule: {:.3} ms a frame of allowed colours; copying a frame {copy:.3} ms", t.elapsed().as_secs_f64() * 1000.0 / runs as f64 - copy);
-    assert!(ms < 2.0, "{ms:.3} ms a frame");
+    // The limit is for the app as built (optimised); an unoptimised `cargo test` takes about three times as long.
+    let limit = if cfg!(debug_assertions) { 8.0 } else { 2.0 };
+    assert!(ms < limit, "{ms:.3} ms a frame");
 }
 
