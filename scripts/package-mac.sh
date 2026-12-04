@@ -39,15 +39,8 @@ cp "$BIN" "$APP/Contents/MacOS/Driftwave"
 cp -R themes "$APP/Contents/Resources/themes"
 cp -R assets/theme-art "$APP/Contents/Resources/theme-art"
 
-# Icon: every size macOS asks for, from the 1024 px render of the logo.
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-mkdir "$WORK/AppIcon.iconset"
-SRC=assets/icons/driftwave-1024.png
-for s in 16 32 128 256 512; do
-  sips -z $s $s "$SRC" --out "$WORK/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
-  sips -z $((s*2)) $((s*2)) "$SRC" --out "$WORK/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$WORK/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+# Icon: the approved icon's .icns, every size macOS asks for (16 to 1024 px).
+cp assets/icons/driftwave.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

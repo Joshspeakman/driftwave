@@ -1122,7 +1122,7 @@ fn tray_icon() -> (Vec<u8>, u32, u32) {
     let png = include_bytes!("../../../assets/icons/driftwave.png");
     match image::load_from_memory(png) {
         Ok(img) => {
-            let img = image::imageops::resize(&img.to_rgba8(), 32, 32, image::imageops::FilterType::Triangle);
+            let img = image::imageops::resize(&img.to_rgba8(), 32, 32, image::imageops::FilterType::Lanczos3);
             (img.into_raw(), 32, 32)
         }
         Err(_) => (vec![255; 32 * 32 * 4], 32, 32),

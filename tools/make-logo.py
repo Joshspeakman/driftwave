@@ -1,7 +1,9 @@
 """Draws the Driftwave logo: a sun settling over two drifting waves on a dusk gradient.
 
-Writes the app icon (multi-size .ico and a 256 px PNG), the mark as SVG and large PNG, and the wordmark
-(mark + "Driftwave" in Shrikhand, which ships with the app under the OFL) for light and dark backgrounds.
+Writes the mark as SVG and large PNG, and the wordmark (mark + "Driftwave" in Shrikhand, which ships with the app
+under the OFL) for light and dark backgrounds. The app icons (assets/icons: driftwave.icns, driftwave.ico,
+driftwave.png, driftwave-1024.png) come from the approved icon artwork since 2026-12-04; this drawing of them is
+written only with --assets, so a run doesn't replace them.
 
 Usage: python windows/tools/make-logo.py [--assets <dir>] [--brand <dir>]
 Needs Pillow. Everything is drawn at 4x and scaled down, so edges are smooth.
@@ -150,14 +152,15 @@ def wordmark(height, text_color):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--assets', default=os.path.join(ROOT, 'assets', 'icons'))
+    ap.add_argument('--assets', default=None, help='also write this drawing of the app icon (.ico, 256 px PNG) here')
     ap.add_argument('--brand', default=None, help='also write the mark (SVG/PNG) and wordmarks here')
     a = ap.parse_args()
-    sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
-    frames = [mark(px) for px in sizes]
-    frames[-1].save(os.path.join(a.assets, 'driftwave.png'))
-    frames[-1].save(os.path.join(a.assets, 'driftwave.ico'), format='ICO', sizes=[(p, p) for p in sizes], append_images=frames[:-1])
-    print('icon:', a.assets)
+    if a.assets:
+        sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
+        frames = [mark(px) for px in sizes]
+        frames[-1].save(os.path.join(a.assets, 'driftwave.png'))
+        frames[-1].save(os.path.join(a.assets, 'driftwave.ico'), format='ICO', sizes=[(p, p) for p in sizes], append_images=frames[:-1])
+        print('icon:', a.assets)
     if a.brand:
         os.makedirs(a.brand, exist_ok=True)
         mark(1024).save(os.path.join(a.brand, 'logo-mark.png'))
