@@ -1715,11 +1715,10 @@ export component FullView inherits Rectangle {
             pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.drag(); } }
             double-clicked => { root.toggle-maximize(); }
         }
-        // The Driftwave sun (Mac and Windows 3.1 chrome put their own controls there).
-        if captions.lead == 0: Rectangle {
-            x: 14px; y: (parent.height - 16px) / 2; width: 16px; height: 16px; border-radius: 8px; clip: true;
-            background: @linear-gradient(180deg, #FFD36E 0%, #FF8A70 55%, #FF6FA8 100%);
-            for k in 3: Rectangle { y: (8.5 + k * 2.4) * 1px; height: 1.2px; background: Th.background; }
+        // The Driftwave icon (Mac and Windows 3.1 chrome put their own controls there).
+        if captions.lead == 0: Image {
+            x: 14px; y: (parent.height - 16px) / 2; width: 16px; height: 16px;
+            source: @image-url("../../../assets/icons/driftwave-32.png"); image-rendering: smooth;
         }
         if Th.title-center && Th.title-plate.alpha > 0: Rectangle {
             x: window-title.x - 8px; y: (parent.height - 20px) / 2; width: window-title.width + 16px; height: 20px; background: Th.title-plate;

@@ -319,18 +319,12 @@ component Slider inherits Rectangle {
     }
 }
 
-// The Driftwave sun over drifting waves.
+// The Driftwave icon, centred in its box.
 component Logo inherits Rectangle {
     in property <length> u;
-    Rectangle {
-        x: 4 * u; y: 0; width: 13 * u; height: 13 * u; border-radius: 6.5 * u; clip: true;
-        background: @linear-gradient(180deg, #FFD36E 0%, #FF8A70 55%, #FF6FA8 100%);
-        Rectangle { y: 0; height: parent.height * 0.4; background: #FFFFFF30; }
-        for k in 3: Rectangle { x: 0; y: (7 + k * 2.1) * u; width: parent.width; height: 0.9 * u; background: Pal.face.darker(5%); }
-    }
-    Path {
-        x: 0; y: 12 * u; width: 21 * u; height: 5 * u; viewbox-width: 28; viewbox-height: 8;
-        commands: "M 0 4 Q 3.5 0 7 4 T 14 4 T 21 4 T 28 4"; stroke: Pal.glyph-on; stroke-width: 0.9 * u; fill: transparent;
+    Image {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 18 * root.u; height: 18 * root.u;
+        source: @image-url("../../../assets/icons/driftwave-96.png"); image-rendering: smooth;
     }
 }
 
