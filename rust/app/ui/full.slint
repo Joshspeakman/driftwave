@@ -1364,13 +1364,15 @@ export global Dir {
     callback dismiss();
 }
 
-// A grid of station cards: click for details, double-click (or the round button) to play.
+// A grid of station cards: click for details, double-click (or the round button) to play; the playing card's
+// round button stops it.
 component StationGrid inherits Flickable {
     in property <[StationCard]> cards;
     in property <int> selected: -1;
     callback open(int);
     callback menu(int);
     callback play(int);
+    callback stop();
     property <length> gap: 8px;
     property <int> cols: max(1, Math.floor((self.width + gap) / (164px + gap)));
     property <length> cw: min(206px, (self.width - (self.cols - 1) * gap) / self.cols);
@@ -1383,22 +1385,24 @@ component StationGrid inherits Flickable {
         width: root.cw; height: root.ch;
         border-radius: Th.radius-card;
         background: i == root.selected ? Th.subtle : (card-ta.has-hover ? Th.subtle.transparentize(40%) : transparent);
+        Cover { x: 8px; y: 8px; width: root.cover; height: root.cover; source: s.cover; has-source: s.has-cover; small: s.small; c1: s.c1; c2: s.c2; }
+        Text { x: 10px; y: root.cover + 16px; width: parent.width - 20px; text: s.name; color: Th.text; font-size: 13px; font-weight: 600; overflow: elide; }
+        Text { x: 10px; y: root.cover + 36px; width: parent.width - 20px; text: s.detail; color: Th.text2; font-size: 11px; overflow: elide; }
+        // The round button is a child of the card's TouchArea. As a sibling on top it took the hover from the card
+        // when the pointer reached it, and the button (shown on hover) went away before the click landed.
         card-ta := TouchArea {
             clicked => { root.open(i); }
             double-clicked => { root.play(i); }
             pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { root.menu(i); } }
+            if s.playing || card-ta.has-hover: Rectangle {
+                x: root.cover - 26px; y: root.cover - 26px; width: 30px; height: 30px; border-radius: Th.radius-control <= 1px ? Th.radius-control : 15px;
+                drop-shadow-blur: 6px; drop-shadow-color: #00000040;
+                background: play-ta.has-hover ? Th.accent.brighter(10%) : Th.accent;
+                play-ta := TouchArea { clicked => { if (s.playing) { root.stop(); } else { root.play(i); } } }
+                Path { x: 10px; y: 8px; width: 12px; height: 14px; viewbox-width: 12; viewbox-height: 14; stroke: transparent; fill: Th.on-accent;
+                    commands: s.playing ? "M 1 1 L 4.5 1 L 4.5 13 L 1 13 Z M 7.5 1 L 11 1 L 11 13 L 7.5 13 Z" : "M 1 0 L 12 7 L 1 14 Z"; }
+            }
         }
-        Cover { x: 8px; y: 8px; width: root.cover; height: root.cover; source: s.cover; has-source: s.has-cover; small: s.small; c1: s.c1; c2: s.c2; }
-        if s.playing || card-ta.has-hover: Rectangle {
-            x: root.cover - 26px; y: root.cover - 26px; width: 30px; height: 30px; border-radius: Th.radius-control <= 1px ? Th.radius-control : 15px;
-            drop-shadow-blur: 6px; drop-shadow-color: #00000040;
-            background: play-ta.has-hover ? Th.accent.brighter(10%) : Th.accent;
-            play-ta := TouchArea { clicked => { root.play(i); } }
-            Path { x: 10px; y: 8px; width: 12px; height: 14px; viewbox-width: 12; viewbox-height: 14; stroke: transparent; fill: Th.on-accent;
-                commands: s.playing ? "M 1 1 L 4.5 1 L 4.5 13 L 1 13 Z M 7.5 1 L 11 1 L 11 13 L 7.5 13 Z" : "M 1 0 L 12 7 L 1 14 Z"; }
-        }
-        Text { x: 10px; y: root.cover + 16px; width: parent.width - 20px; text: s.name; color: Th.text; font-size: 13px; font-weight: 600; overflow: elide; }
-        Text { x: 10px; y: root.cover + 36px; width: parent.width - 20px; text: s.detail; color: Th.text2; font-size: 11px; overflow: elide; }
     }
 }
 
@@ -1852,6 +1856,7 @@ export component FullView inherits Rectangle {
                 open(i) => { root.selected = i; Dir.open("library", i); }
                 menu(i) => { Dir.card-menu("library", i); }
                 play(i) => { root.selected = i; root.play-station(i); }
+                stop => { root.stop(); }
             }
         }
 
@@ -1912,6 +1917,7 @@ export component FullView inherits Rectangle {
                 open(i) => { Dir.open("discover", i); }
                 menu(i) => { Dir.card-menu("discover", i); }
                 play(i) => { Dir.play-now("discover", i); }
+                stop => { root.stop(); }
             }
         }
 
@@ -1960,6 +1966,7 @@ export component FullView inherits Rectangle {
                 open(i) => { Dir.open("search", i); }
                 menu(i) => { Dir.card-menu("search", i); }
                 play(i) => { Dir.play-now("search", i); }
+                stop => { root.stop(); }
             }
         }
 
