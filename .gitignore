@@ -1,7 +1,4 @@
-.build
 .DS_Store
-*.xcodeproj
-.swiftpm/
 __pycache__/
 # Windows port
 windows/**/bin/

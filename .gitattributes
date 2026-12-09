@@ -1,7 +1,6 @@
 # Keep shell and Python scripts LF on Windows checkouts so they still run (Git Bash, WSL, the Mac).
 *.sh   text eol=lf
 *.py   text eol=lf
-*.swift text eol=lf
 *.ps1  text eol=crlf
 *.cs   text eol=crlf
 *.xaml  text eol=crlf
